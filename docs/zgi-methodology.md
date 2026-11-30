@@ -2,7 +2,7 @@
 
 ZGI (Zyntlox Generative Index) is a 0–100 score for how reachable and machine-readable a site is for AI search and answer engines. It is computed by fixed arithmetic from test results. No AI model writes any score or finding.
 
-Code: `app/lib/zgiTests.ts` (the test catalog), `app/lib/zgiScoring.ts` (scoring). Tests: `app/lib/zgiScoring.test.ts`.
+Code: `src/engine/zgiTests.ts` (the test catalog), `src/engine/zgiScoring.ts` (scoring). Tests: `src/engine/zgiScoring.test.ts`.
 
 ## The calculation
 
@@ -108,13 +108,13 @@ The full definition of each test (description, expected condition, pass and fail
 
 ## Simulated crawler access (evidence)
 
-Each audit sends one request per crawler with that crawler's user-agent string, plus one browser-agent control request, and records status, response time, redirect chain, CDN headers and the control status. Statuses: Accessible, Redirected, Blocked by robots.txt, Blocked by server/CDN, HTTP error, Inconclusive, Not tested. The provider registry (`app/lib/crawlerRegistry.ts`) holds each crawler's token, purpose, user agent, documentation URL, IP-range URL and verification date; a user agent marked `pattern` was not available as an exact string in the provider's documentation.
+Each audit sends one request per crawler with that crawler's user-agent string, plus one browser-agent control request, and records status, response time, redirect chain, CDN headers and the control status. Statuses: Accessible, Redirected, Blocked by robots.txt, Blocked by server/CDN, HTTP error, Inconclusive, Not tested. The provider registry (`src/engine/crawlerRegistry.ts`) holds each crawler's token, purpose, user agent, documentation URL, IP-range URL and verification date; a user agent marked `pattern` was not available as an exact string in the provider's documentation.
 
 ## Findings
 
 Every test that does not pass cleanly (fail, warn, inconclusive, not tested) produces a finding with: identifier (the test ID), title, category, severity, affected URL, test result, expected and observed condition, evidence (test, requested URL, HTTP response, matched robots.txt directive, result, timestamp), a technical explanation (what was tested, why it matters, what the result means, what to verify), GEO implications, a verification method you can run yourself, and the known limits of the test. Passed and not-applicable tests produce none.
 
-Severity is fixed per test (see the table above), never chosen by a model. The explanation text is a written library (`app/lib/zgiExplanations.ts`); nothing in a finding is generated at audit time. Where a provider's documentation does not state an effect, the text says "may" or states the limit instead of asserting it.
+Severity is fixed per test (see the table above), never chosen by a model. The explanation text is a written library (`src/engine/zgiExplanations.ts`); nothing in a finding is generated at audit time. Where a provider's documentation does not state an effect, the text says "may" or states the limit instead of asserting it.
 
 ## Coverage and completeness
 
