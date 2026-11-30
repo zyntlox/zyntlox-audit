@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Can AI search engines reach and read your website?</b><br>
-  A deterministic, evidence-based check, run from your terminal.
+  Source code of the Zyntlox audit engine: a deterministic, evidence-based check.
 </p>
 
 <p align="center">
@@ -15,9 +15,9 @@
 
 ---
 
-**zyntlox-audit** reads a website the way a crawler would: `robots.txt`, the server's response, `/llms.txt`, the sitemap, structured data and page text. It then computes a **ZGI score (0–100)** with a fixed, versioned method. Every result has a stable test ID and shows the evidence behind it (for a blocked bot, the exact `robots.txt` line). **No AI model writes any score or finding**, so the same site state gives the same result every time.
+This repository is the **source code** of the Zyntlox audit engine. It reads a website the way a crawler would: `robots.txt`, the server's response, `/llms.txt`, the sitemap, structured data and page text. It then computes a **ZGI score (0–100)** with a fixed, versioned method. Every result has a stable test ID and shows the evidence behind it (for a blocked bot, the exact `robots.txt` line). **No AI model writes any score or finding**, so the same site state gives the same result every time.
 
-> This repository is a released snapshot: **ZGI 2.7, CLI 0.1.0**. The audit at [zyntlox.com](https://zyntlox.com) may include newer tests, so results can differ.
+> This is a released snapshot of the source code (**ZGI 2.7**). A small command-line runner (v0.1.0) is included so you can try the engine from a terminal. The audit at [zyntlox.com](https://zyntlox.com) may include newer tests, so results can differ.
 
 ## At a glance
 
@@ -72,7 +72,7 @@ CRAWLER ACCESS (excerpt)
 
 Tests that cannot be verified from outside are left out of the score and shown as *not verified*. Signals that no official documentation backs (for example `/llms.txt`) are reported but never scored. The full list, with weights, severities and the reasoning, is in [docs/zgi-methodology.md](docs/zgi-methodology.md).
 
-## Run it
+## Try it
 
 Needs Node.js 20 or newer. It is not published on npm; run it from this repository:
 
@@ -119,7 +119,7 @@ Exit codes: `0` ok · `1` score below `--min-score` · `2` could not audit (site
 src/
   engine/   the audit itself: test catalog, scoring, robots.txt parser,
             crawler probes, HTTP, sitemap, crawl and structured-data analysis
-  cli/      the terminal program: fetches the page, runs the engine, prints the report
+  cli/      a small command-line runner: fetches the page, runs the engine, prints the report
 docs/
   zgi-methodology.md   the calculation, every test, and what the score does not say
 ```
