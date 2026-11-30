@@ -32,13 +32,13 @@
 
 ## Example
 
-Output for a small local test site (`acme.test` stands in for it; trimmed):
+Output for a small local test site (`acme.test` stands in for it; trimmed, the grade label is left out here). The score describes how technically readable the site is for AI crawlers. It does not mean the site is or will be cited by any AI engine:
 
 ```text
 Zyntlox GEO audit  ·  ZGI v2.7
 http://acme.test/
 
-  ZGI score  85 / 100  AI-Dominant
+  ZGI score  85 / 100
   Coverage   96%  (25 of 26 scored tests · 22 passed · 2 warnings · 1 failed · 1 not verified)
 
 CATEGORY SCORES
