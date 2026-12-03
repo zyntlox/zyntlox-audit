@@ -9,7 +9,7 @@ import type { DomImage, SeoFacts } from "./types";
  * read from the markup, and anything that cannot be read from markup stays unknown
  * instead of being guessed.
  *
- * Input is expected to be a full document: a browser fetcher sends Chromium's rendered DOM
+ * Input is expected to be a full document: the scraper sends Chromium's rendered DOM
  * (normalised, quoted attributes); the raw-fetch fallback sends the server's HTML.
  *
  * Known limits (a regex tag scanner, not a full HTML5 parser):
@@ -29,6 +29,8 @@ export interface HtmlFacts {
   metaDescription: string | null;
   viewportContent: string | null;
   canonicalHref: string | null;
+  /** <link rel="alternate" hreflang="..."> annotations, in document order. */
+  hreflang: { lang: string; href: string }[];
   /** Combined content of <meta name="robots"> and <meta name="googlebot">, or null if neither exists. */
   robotsMeta: string | null;
   ogTitle: string | null;
@@ -85,6 +87,7 @@ export function parseHtmlFacts(html: string): HtmlFacts {
     metaDescription: null,
     viewportContent: null,
     canonicalHref: null,
+    hreflang: [],
     robotsMeta: null,
     ogTitle: null,
     ogDescription: null,
@@ -114,6 +117,8 @@ export function parseHtmlFacts(html: string): HtmlFacts {
       const rel = (attrs.get("rel") ?? "").toLowerCase().split(/\s+/).filter(Boolean);
       const href = attrs.get("href")?.trim() ?? "";
       if (rel.includes("canonical") && href && facts.canonicalHref === null) facts.canonicalHref = href;
+      const hreflang = attrs.get("hreflang")?.trim();
+      if (rel.includes("alternate") && hreflang && href) facts.hreflang.push({ lang: hreflang, href });
       if (rel.some((r) => r === "icon" || r.startsWith("apple-touch-icon"))) facts.faviconDeclared = true;
     } else if (tag === "meta") {
       const content = attrs.get("content")?.trim() ?? "";

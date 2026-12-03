@@ -1,5 +1,6 @@
 import { gunzipSync } from "node:zlib";
 import { checkPublicUrl } from "./urlSafety";
+import { timeoutSignal } from "./fetchTimeout";
 
 /**
  * Sitemap analysis (roadmap Stage 2, module 2). Deterministic: every result is a measured fact
@@ -51,6 +52,12 @@ export interface SitemapAnalysis {
   limitExceeded: boolean;
   lastmodTotal: number;
   lastmodInvalid: number;
+  /** lastmod values later than one day from the time of the test (valid values only). */
+  lastmodFuture?: number;
+  /** Number of distinct valid lastmod dates (calendar day), to spot one date copied onto every URL. */
+  lastmodDistinctDays?: number;
+  /** lastmod values that are valid W3C Datetime. */
+  lastmodValid?: number;
   /** Sitemap URLs on a different host than the site; not sampled. */
   offHostUrls: number;
   /** On-site URLs listed in the sitemap (at most MAX_LOCS), used by the crawl cross-checks. */
@@ -184,7 +191,7 @@ async function fetchText(
       const res = await deps.fetchImpl(current, {
         redirect: "manual",
         headers: { "User-Agent": UA, Accept: "application/xml,text/xml,*/*" },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        signal: timeoutSignal(FETCH_TIMEOUT_MS),
       });
       const loc = res.headers.get("location");
       if (res.status >= 300 && res.status < 400 && loc) {
@@ -216,7 +223,7 @@ async function fetchText(
   }
 }
 
-async function probeUrl(
+export async function probeUrl(
   url: string,
   deps: Required<Pick<SitemapDeps, "fetchImpl" | "allowUrl" | "now">>
 ): Promise<SampleResult> {
@@ -227,7 +234,7 @@ async function probeUrl(
     const res = await deps.fetchImpl(url, {
       redirect: "manual",
       headers: { "User-Agent": UA, Accept: "text/html,*/*" },
-      signal: AbortSignal.timeout(URL_TIMEOUT_MS),
+      signal: timeoutSignal(URL_TIMEOUT_MS),
     });
     await res.body?.cancel().catch(() => {});
     const s = res.status;
@@ -242,7 +249,7 @@ async function probeUrl(
   }
 }
 
-async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+export async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let next = 0;
   await Promise.all(
@@ -311,6 +318,11 @@ export async function analyzeSitemaps(origin: string, declared: string[], deps: 
   const withLastmod = urls.filter((u) => u.lastmod !== null);
   out.lastmodTotal = withLastmod.length;
   out.lastmodInvalid = withLastmod.filter((u) => !isValidLastmod(u.lastmod!)).length;
+  const validDays = withLastmod.filter((u) => isValidLastmod(u.lastmod!)).map((u) => u.lastmod!.slice(0, 10));
+  out.lastmodValid = validDays.length;
+  out.lastmodDistinctDays = new Set(validDays).size;
+  const limit = d.now().getTime() + 86_400_000;
+  out.lastmodFuture = withLastmod.filter((u) => isValidLastmod(u.lastmod!) && Date.parse(u.lastmod!.length === 4 ? `${u.lastmod}-01-01` : u.lastmod!.length === 7 ? `${u.lastmod}-01` : u.lastmod!) > limit).length;
 
   let siteHost = "";
   try {

@@ -2,7 +2,7 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
 /**
- * Zyntlox fetches whatever URL a visitor submits — through a browser fetcher, and directly as
+ * Zyntlox fetches whatever URL a visitor submits — through the scraper, and directly as
  * the raw-HTML fallback. Without this check that is an open door to the server's own
  * network: `file:///proc/self/environ`, `http://localhost:…`, cloud metadata at
  * 169.254.169.254, or any private-range host behind a public DNS name.

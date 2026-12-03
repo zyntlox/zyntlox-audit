@@ -1,15 +1,15 @@
 import { collect } from "./collect";
-import { analyzeSitemaps } from "../engine/sitemapAnalysis";
-import { analyzeHttp } from "../engine/httpAnalysis";
-import { clampCrawlPages, crawlSite, makeCrawlSeed } from "../engine/siteCrawl";
-import { analyzePageWeight } from "../engine/pageWeight";
-import { analyzeContentAccess } from "../engine/contentAccess";
-import { analyzePageStructure } from "../engine/pageStructure";
-import { analyzeSchemas } from "../engine/schemaAnalysis";
 import { computeZgiMathematicalAudit, CrawlerDataUnavailableError } from "../engine/zgiEngine";
+import { buildExtras, CLI_MAX_PAGES, CLI_DEFAULT_PAGES } from "./extras";
+import { analyzePageHtml, auditPage, measureUrl, summarizeSite, type PageInputs, type PageAudit, type PageTestResult, type SiteSummaryRow } from "./sitewide";
+import { renderWithLocalBrowser } from "./browser";
+import { mapLimit } from "../engine/sitemapAnalysis";
+import { extractJsonLd, htmlToText, robotsVerdict } from "./collect";
 import { ZGI_VERSION } from "../engine/zgiScoring";
 import { probeCrawlers } from "../engine/crawlerProbe";
 import type { CrawlerProbe, GeoAuditResult } from "../engine/types";
+
+export const CLI_VERSION = "0.4.0";
 
 const HELP = `zyntlox-audit — deterministic GEO audit (ZGI v${ZGI_VERSION})
 
@@ -19,7 +19,16 @@ Options:
   --json             Print the result as JSON
   --min-score <n>    Exit with code 1 if the ZGI score is below n (for CI)
   --no-probe         Skip the simulated per-crawler requests (robots.txt only)
-  --max-pages <n>    Pages to check in the site crawl, the start page included (default 25, at most 50)
+  --probe-all        Also send the simulated per-crawler requests (about 30 per URL) for EVERY crawled page,
+                     not just the start page. Many requests: use with a small --max-pages or on your own site.
+  --respect-robots   Obey robots.txt for our crawler (ZyntloxAudit): a page it disallows is not requested and not crawled.
+                     Use this when auditing sites that are not yours. The count of skipped pages is reported.
+  --no-simulate      Do not send the simulated per-crawler requests (the ones that carry other crawlers' user agents).
+                     The crawl and the other checks still run.
+  --browser          Also run the page in your own Chrome (needs playwright-core): rendered text and the
+                     browser's accessibility tree. Without it those tests are reported as not verified.
+  --max-pages <n>    Pages to crawl and test, the start page included (default ${CLI_DEFAULT_PAGES}, at most ${CLI_MAX_PAGES}).
+                     Every page gets the page-level checks; --max-pages 1 tests only the start page. With --browser every page is also opened in your Chrome.
   --no-color         Disable colors
   -h, --help         Show this help
   -v, --version      Show version
@@ -33,6 +42,12 @@ export interface Args {
   minScore?: number;
   color: boolean;
   probe: boolean;
+  browser: boolean;
+  probeAll: boolean;
+  /** Obey robots.txt for our crawler: do not request or crawl what it disallows. */
+  respectRobots: boolean;
+  /** false for --no-simulate: no requests that carry other crawlers' user agents (the crawl and other checks still run). */
+  simulate: boolean;
   /** Pages to check, start page included; undefined = the default. */
   maxPages?: number;
   help: boolean;
@@ -41,17 +56,21 @@ export interface Args {
 }
 
 export function parseArgs(argv: string[], isTty = false, env: Record<string, string | undefined> = {}): Args {
-  const a: Args = { json: false, probe: true, color: isTty && !env.NO_COLOR, help: false, version: false };
+  const a: Args = { json: false, probe: true, browser: false, probeAll: false, respectRobots: false, simulate: true, color: isTty && !env.NO_COLOR, help: false, version: false };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
     if (t === "--json") a.json = true;
     else if (t === "--no-color") a.color = false;
     else if (t === "--no-probe") a.probe = false;
+    else if (t === "--browser") a.browser = true;
+    else if (t === "--probe-all") a.probeAll = true;
+    else if (t === "--respect-robots") a.respectRobots = true;
+    else if (t === "--no-simulate") a.simulate = false;
     else if (t === "-h" || t === "--help") a.help = true;
     else if (t === "-v" || t === "--version") a.version = true;
     else if (t === "--max-pages") {
       const n = Number(argv[++i]);
-      if (!Number.isInteger(n) || n < 1 || n > 50) a.error = "--max-pages needs a whole number from 1 to 50.";
+      if (!Number.isInteger(n) || n < 1 || n > CLI_MAX_PAGES) a.error = `--max-pages needs a whole number from 1 to ${CLI_MAX_PAGES}.`;
       else a.maxPages = n;
     } else if (t === "--min-score") {
       const n = Number(argv[++i]);
@@ -108,6 +127,19 @@ export function render(audit: GeoAuditResult, finalUrl: string, notes: string[],
   return lines.join("\n");
 }
 
+export function renderPages(pages: PageAudit[], summary: SiteSummaryRow[], pagesTested: number, color: boolean): string {
+  if (pagesTested <= 1) return "";
+  const c = (code: number, s: string) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
+  const lines: string[] = [c(1, `ALL PAGES`) + c(2, `  (${pagesTested} pages; every page measured for itself; site-wide tests (sitemap, llms.txt, TLS) are in the audit above)`)];
+  lines.push(c(1, "MOST COMMON PAGE ISSUES"));
+  for (const r of summary.slice(0, 25)) lines.push(`  ${c(2, r.testId)}  ${r.name}  ${c(2, `[${r.pagesFailed} failed · ${r.pagesWarned} warnings · ${r.pagesPassed} passed]`)}${r.example ? c(2, `  e.g. ${r.example}`) : ""}`);
+  if (summary.length === 0) lines.push("  No page-level failures or warnings.");
+  lines.push("", c(1, "PAGES, LOWEST SCORE FIRST"));
+  for (const p of [...pages].sort((x, y) => x.score - y.score || x.url.localeCompare(y.url)).slice(0, 50)) lines.push(`  ${String(p.score).padStart(3)}  ${p.url}  ${c(2, `${p.failed} failed · ${p.warnings} warnings`)}`);
+  if (pages.length > 50) lines.push(c(2, `  … ${pages.length - 50} more pages; use --json for all of them.`));
+  return lines.join("\n");
+}
+
 export async function main(argv: string[]): Promise<number> {
   const a = parseArgs(argv, Boolean(process.stdout.isTTY), process.env);
   if (a.help || (!a.url && !a.version && !a.error)) {
@@ -115,7 +147,7 @@ export async function main(argv: string[]): Promise<number> {
     return a.help ? 0 : 2;
   }
   if (a.version) {
-    process.stdout.write(`zyntlox-audit 0.1.0 (ZGI v${ZGI_VERSION})\n`);
+    process.stdout.write(`zyntlox-audit ${CLI_VERSION} (ZGI v${ZGI_VERSION})\n`);
     return 0;
   }
   if (a.error || !a.url) {
@@ -123,18 +155,43 @@ export async function main(argv: string[]): Promise<number> {
     return 2;
   }
 
-  const got = await collect(a.url);
+  const got = await collect(a.url, { respectRobots: a.respectRobots });
   if (!got.ok) {
+    if (got.blockedByRobots && a.json) {
+      process.stdout.write(JSON.stringify({ tool: "zyntlox-audit", formulaVersion: ZGI_VERSION, url: a.url, blockedByRobots: got.blockedByRobots, error: got.error }, null, 2) + "\n");
+      return 2;
+    }
     process.stderr.write(`Error: ${got.error}\n`);
     return 2;
   }
-  const probes = a.probe ? await probeCrawlers(got.finalUrl, got.forensic.robots) : [];
-  const sitemap = a.probe ? await analyzeSitemaps(new URL(got.finalUrl).origin, got.forensic.robots.sitemapsFound, { allowUrl: async () => true }) : null;
-  const http = a.probe ? await analyzeHttp(got.finalUrl, { allowUrl: async () => true }) : null;
-  const crawl = a.probe ? await crawlSite(makeCrawlSeed(got.html, got.finalUrl), { allowUrl: async () => true, maxFetch: clampCrawlPages(a.maxPages) }) : null;
+  const probes = a.probe && a.simulate ? await probeCrawlers(got.finalUrl, got.forensic.robots) : [];
+  const notes = [...got.notes];
+  let rendered: Awaited<ReturnType<typeof renderWithLocalBrowser>> | null = null;
+  let forensic = got.forensic;
+  let text = got.text;
+  if (a.browser) {
+    rendered = await renderWithLocalBrowser(got.finalUrl);
+    if (rendered.ok) {
+      forensic = { ...forensic, schemas: extractJsonLd(rendered.html) };
+      text = htmlToText(rendered.html);
+      notes.splice(0, 1, `The page was rendered in your local browser (${rendered.browserVersion}); the accessibility tree comes from that browser, so it can differ slightly from a tree measured elsewhere.`);
+    } else {
+      notes.unshift(`--browser was not used: ${rendered.reason} Tests that need a browser are reported as not verified.`);
+    }
+  }
+  // Each page is reduced to its measurements as soon as it arrives; the HTML is not kept, so memory stays
+  // proportional to the number of pages, not their size.
+  const crawledPages: { url: string; inputs: PageInputs | null; html: string | null }[] = [];
+  const extras = await buildExtras({
+    finalUrl: got.finalUrl, html: got.html, renderedHtml: rendered?.ok ? rendered.html : null, axTree: rendered?.ok ? rendered.axTree : null, forensic, network: a.probe,
+    maxPages: a.maxPages ?? CLI_DEFAULT_PAGES,
+    skipUrl: a.respectRobots ? (u: string) => { try { const x = new URL(u); return !robotsVerdict(forensic.robots.status, forensic.robots.rawText, x.pathname + x.search).allowed; } catch { return false; } } : undefined,
+    // --browser needs the served HTML again later (to compare it with the rendered page); that mode opens one page at a time, so keeping it is acceptable.
+    onPage: ({ url, html }) => { crawledPages.push(a.browser ? { url, inputs: null, html } : { url, inputs: analyzePageHtml(url, html), html: null }); },
+  });
   let audit: GeoAuditResult;
   try {
-    audit = computeZgiMathematicalAudit(got.finalUrl, got.forensic, got.text, probes.length ? probes : null, false, { sitemap, http, crawl, pageWeight: analyzePageWeight(got.html, "served"), contentAccess: analyzeContentAccess({ servedHtml: got.html, renderedHtml: null }), structure: analyzePageStructure(got.html, got.finalUrl), schema: analyzeSchemas(got.forensic.schemas) });
+    audit = computeZgiMathematicalAudit(got.finalUrl, forensic, text, probes.length ? probes : null, Boolean(rendered?.ok), extras);
   } catch (err) {
     if (err instanceof CrawlerDataUnavailableError) {
       process.stderr.write(`Error: ${err.message}\n`);
@@ -143,12 +200,29 @@ export async function main(argv: string[]): Promise<number> {
     throw err;
   }
 
+  // The same page-level tests on every other page the crawl fetched (the start page is the audit above).
+  const perPage: { page: PageAudit; all: PageTestResult[] }[] = [];
+  // Each page is measured for itself (HTML, structure, schema, server response, redirects, speed, caching,
+  // Markdown; and the browser's accessibility tree with --browser). Gently: a few at a time.
+  const measured = await mapLimit(crawledPages, a.browser ? 1 : 4, async (cp) => {
+    const r = a.browser ? await renderWithLocalBrowser(cp.url) : null;
+    const inputs = cp.inputs ?? analyzePageHtml(cp.url, cp.html ?? "", r?.ok ? { html: r.html, axTree: r.axTree } : null);
+    if (a.probe) Object.assign(inputs.specific, await measureUrl(cp.url));
+    const pageProbes = a.probe && a.simulate && a.probeAll ? await probeCrawlers(cp.url, forensic.robots) : null;
+    return auditPage(inputs, extras, forensic, pageProbes);
+  });
+  for (const r of measured) if (r) perPage.push(r);
+  const siteSummary = summarizeSite([{ url: got.finalUrl, all: audit.scoring!.tests.map((t) => ({ testId: t.id, state: t.state, name: t.name, evidence: t.evidence })) }, ...perPage.map((x) => ({ url: x.page.url, all: x.all }))]);
+  const pagesTested = perPage.length + 1;
+  if (extras.crawl?.truncated) notes.push(`The crawl stopped at ${extras.crawl.fetched + 1} pages (the limit or the time budget); ${extras.crawl.discovered - extras.crawl.fetched - 1} more URLs were seen but not tested. Raise --max-pages to test more.`);
+
   if (a.json) {
     process.stdout.write(
-      JSON.stringify({ tool: "zyntlox-audit", formulaVersion: ZGI_VERSION, url: got.finalUrl, score: audit.geoScore, grade: audit.grade, categories: audit.scoring!.categories, coverage: audit.scoring!.coverage, checks: audit.scoring!.tests.map((k) => ({ testId: k.id, state: k.state, severity: k.severity, weight: k.weight, points: k.points, maxPoints: k.maxPoints, name: k.name, evidence: k.evidence })), engines: audit.engines, crawlerProbes: probes, crawl: audit.crawl ?? null, findings: audit.findings, notes: got.notes }, null, 2) + "\n"
+      JSON.stringify({ pagesTested, skippedByRobots: extras.crawl?.skippedByRobots ?? null, respectRobots: a.respectRobots, pages: [{ url: got.finalUrl, score: audit.geoScore, grade: audit.grade, start: true }, ...perPage.map((x) => x.page)], siteSummary, tool: "zyntlox-audit", formulaVersion: ZGI_VERSION, url: got.finalUrl, score: audit.geoScore, grade: audit.grade, categories: audit.scoring!.categories, coverage: audit.scoring!.coverage, checks: audit.scoring!.tests.map((k) => ({ testId: k.id, state: k.state, severity: k.severity, weight: k.weight, points: k.points, maxPoints: k.maxPoints, name: k.name, evidence: k.evidence })), engines: audit.engines, crawlerProbes: probes, crawl: audit.crawl ?? null, findings: audit.findings, notes }, null, 2) + "\n"
     );
   } else {
-    process.stdout.write(render(audit, got.finalUrl, got.notes, a.color, probes) + "\n");
+    process.stdout.write(render(audit, got.finalUrl, notes, a.color, probes) + "\n");
+    process.stdout.write(renderPages(perPage.map((x) => x.page), siteSummary, pagesTested, a.color) + "\n");
   }
   return a.minScore !== undefined && audit.geoScore < a.minScore ? 1 : 0;
 }

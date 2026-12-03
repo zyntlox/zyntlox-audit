@@ -59,3 +59,43 @@ describe("article authors", () => {
     assert.equal(analyzeSchemas([{ "@type": "Organization", name: "A" }])!.articles.length, 0);
   });
 });
+
+import { graphReferences } from "./schemaAnalysis";
+describe("graphReferences (ZGI 3.5)", () => {
+  const page = "https://site.com/post";
+  it("resolves a publisher reference defined in another block", () => {
+    const blocks = [
+      { "@context": "https://schema.org", "@type": "Article", headline: "H", publisher: { "@id": "https://site.com/#org" } },
+      { "@context": "https://schema.org", "@type": "Organization", "@id": "https://site.com/#org", name: "Site" },
+    ];
+    assert.deepEqual(graphReferences(blocks, page), { references: 1, unresolved: [] });
+  });
+  it("reports a same-site reference that nothing defines", () => {
+    const blocks = [{ "@type": "Article", publisher: { "@id": "https://site.com" } }, { "@type": "Organization", "@id": "https://site.com/#org", name: "Site" }];
+    assert.deepEqual(graphReferences(blocks, page), { references: 1, unresolved: ["https://site.com"] });
+  });
+  it("resolves inside @graph and ignores other hosts and fragment-only ids", () => {
+    const blocks = [{ "@graph": [{ "@type": "WebPage", isPartOf: { "@id": "https://site.com/#website" }, about: { "@id": "https://www.wikidata.org/entity/Q1" }, author: { "@id": "#me" } }, { "@type": "WebSite", "@id": "https://site.com/#website", name: "S" }] }];
+    assert.deepEqual(graphReferences(blocks, page), { references: 1, unresolved: [] });
+  });
+  it("is silent without a page URL", () => assert.deepEqual(graphReferences([{ "@type": "Article", publisher: { "@id": "https://site.com" } }], null), { references: 0, unresolved: [] }));
+});
+
+describe("analyzeSchemas: WebSite and BreadcrumbList (ZGI 3.7)", () => {
+  it("reads WebSite name and url, and breadcrumb items inside a @graph", () => {
+    const s = analyzeSchemas([{ "@context": "https://schema.org", "@graph": [
+      { "@type": "WebSite", name: "Acme", url: "https://a.com" },
+      { "@type": "BreadcrumbList", itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Home", item: "https://a.com" },
+        { "@type": "ListItem", position: 2, item: { "@id": "https://a.com/x", name: "X" } },
+        { "@type": "ListItem", name: "No position" },
+      ] },
+    ] }]);
+    assert.deepEqual(s?.websites, [{ name: "Acme", url: "https://a.com" }]);
+    assert.deepEqual(s?.breadcrumbs?.[0].items, [
+      { position: "1", name: "Home", hasItem: true },
+      { position: "2", name: "X", hasItem: true },
+      { position: null, name: "No position", hasItem: false },
+    ]);
+  });
+});

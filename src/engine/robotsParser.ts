@@ -176,7 +176,7 @@ export interface RobotsAccess {
  * RFC 9309 §2.3.1: a 2xx file is parsed; a 4xx means "no robots.txt" (no restrictions);
  * a 5xx or network failure means we do not know, and we must say so rather than call it "allowed".
  *
- * `status` is whatever the fetcher reported. The current fetcher reports 500 for both real
+ * `status` is whatever the fetcher reported. The current scraper reports 500 for both real
  * server errors and its own timeouts/network failures, so both land in "inconclusive".
  */
 export function evaluateRobotsAccess(

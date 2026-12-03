@@ -1,5 +1,6 @@
 import { parseHtmlFacts } from "./htmlFacts";
 import { readableText } from "./pageWeight";
+import { analyseHreflang, type HreflangAnalysis } from "./hreflang";
 
 /**
  * Page structure facts (roadmap Stage 2, modules 6, 7 and 8). Pure and deterministic: the HTML is
@@ -11,6 +12,60 @@ import { readableText } from "./pageWeight";
  * links need a multi-page crawl and are not measured here.
  */
 
+export interface MarkupDeclarations {
+  charset: { count: number; value: string | null; withinFirst1024Bytes: boolean | null };
+  dataNosnippet: { total: number; invalid: string[] };
+  /** <title> elements in the document (SVG titles left out). */
+  titleCount?: number;
+  /** Open Graph properties that carry a non-empty content (for example "title", "image"). */
+  openGraph?: string[];
+  /** <a> elements: how many exist, how many are script-driven without an href, and how many use a javascript: href. */
+  anchors?: { total: number; scriptOnly: number; javascriptHref: number; samples: string[] };
+}
+
+const NOSNIPPET_VALID = new Set(["span", "div", "section"]);
+
+/** Pure. Reads the raw markup: where <meta charset> sits (in bytes) and which elements carry data-nosnippet. */
+export function readMarkupDeclarations(html: string): MarkupDeclarations {
+  const metas = [...html.matchAll(/<meta\b[^>]*>/gi)].map((m) => ({ tag: m[0], index: m.index ?? 0 }));
+  const charsets = metas
+    .map((m) => {
+      const direct = /\bcharset\s*=\s*["']?\s*([A-Za-z0-9_.:-]+)/i.exec(m.tag);
+      const equiv = /http-equiv\s*=\s*["']?content-type/i.test(m.tag) ? /charset\s*=\s*([A-Za-z0-9_.:-]+)/i.exec(m.tag) : null;
+      const value = (direct ?? equiv)?.[1] ?? null;
+      return value ? { value, end: m.index + m.tag.length } : null;
+    })
+    .filter((x): x is { value: string; end: number } => x !== null);
+  const first = charsets[0];
+  const bytesBefore = first ? new TextEncoder().encode(html.slice(0, first.end)).length : null;
+  const nos = [...html.matchAll(/<([A-Za-z][\w:-]*)\b[^>]*\sdata-nosnippet(?=[\s=>/])/gi)].map((m) => m[1].toLowerCase());
+  // Scripts, styles, templates, SVG and noscript are removed first so that markup inside them (an SVG <title>, a string
+  // in a script) is not counted.
+  const plain = html.replace(/<(script|style|template|svg|noscript)\b[\s\S]*?<\/\1\s*>/gi, " ");
+  const titleCount = (plain.match(/<title(?=[\s>])/gi) ?? []).length;
+  const openGraph = [
+    ...new Set(
+      metas
+        .map((m) => {
+          const prop = /\bproperty\s*=\s*["']?\s*og:([a-z_:]+)/i.exec(m.tag)?.[1]?.toLowerCase();
+          const content = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(m.tag);
+          return prop && ((content?.[1] ?? content?.[2] ?? "").trim() !== "") ? prop : null;
+        })
+        .filter((x): x is string => x !== null),
+    ),
+  ];
+  const anchorTags = [...plain.matchAll(/<a(?=[\s>])[^>]*>/gi)].map((m) => m[0]);
+  const scriptOnlyTags = anchorTags.filter((t) => !/\shref\s*=/i.test(t) && (/\sonclick\s*=/i.test(t) || /\srole\s*=\s*["']?link/i.test(t)));
+  const jsHrefTags = anchorTags.filter((t) => /\shref\s*=\s*["']?\s*javascript:/i.test(t));
+  return {
+    titleCount,
+    openGraph,
+    anchors: { total: anchorTags.length, scriptOnly: scriptOnlyTags.length, javascriptHref: jsHrefTags.length, samples: [...scriptOnlyTags, ...jsHrefTags].slice(0, 3).map((t) => t.replace(/\s+/g, " ").slice(0, 90)) },
+    charset: { count: charsets.length, value: first?.value ?? null, withinFirst1024Bytes: bytesBefore === null ? null : bytesBefore <= 1024 },
+    dataNosnippet: { total: nos.length, invalid: [...new Set(nos.filter((t) => !NOSNIPPET_VALID.has(t)))] },
+  };
+}
+
 export interface PageStructure {
   title: string | null;
   metaDescription: string | null;
@@ -21,6 +76,12 @@ export interface PageStructure {
   metaRobots: string | null;
   canonical: { href: string; resolved: string | null; sameAsPage: boolean | null; sameHost: boolean | null } | null;
   /** H1 elements that contain text. An empty <h1></h1> is not counted. */
+  /** hreflang annotations in the HTML checked against Google's rules; null when the page has none. */
+  hreflang?: HreflangAnalysis | null;
+  /** Character-encoding declaration in the markup, and data-nosnippet usage. */
+  markup?: MarkupDeclarations;
+  /** Content of the meta viewport tag; null when the page has none. */
+  viewport?: string | null;
   h1Count: number;
   /** H1 elements with no text at all. */
   emptyH1Count?: number;
@@ -40,6 +101,26 @@ export interface PageStructure {
   textBlocks: { sectionCount: number; longest: { words: number; heading: string | null }[] };
   /** The first paragraph after the first H1, before the next heading. null when the page has no H1. */
   afterH1: { found: boolean; words: number; text: string } | null;
+  /** Words inside <main> (or, without one, <article>) versus words in <nav>, <header>, <footer> and <aside> outside them. */
+  contentShare?: { mainWords: number; boilerplateWords: number; usedTag: "main" | "article" | null };
+}
+
+const wordsOf = (s: string) => { const t = stripTags(s); return t ? t.split(/\s+/).length : 0; };
+
+/** Pure. Words in the main region versus the page-furniture regions that sit outside it. Regex-based, so nested same-name tags are approximated. */
+export function measureContentShare(html: string): NonNullable<PageStructure["contentShare"]> {
+  const doc = cleanDoc(html);
+  const body = /<body\b[^>]*>([\s\S]*)<\/body\s*>/i.exec(doc)?.[1] ?? doc;
+  const grab = (src: string, tag: string) => [...src.matchAll(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}\\s*>`, "gi"))].map((m) => m[1]);
+  let usedTag: "main" | "article" | null = null;
+  let regions = grab(body, "main");
+  if (regions.length) usedTag = "main";
+  else { regions = grab(body, "article"); if (regions.length) usedTag = "article"; }
+  const mainWords = regions.reduce((s, r) => s + wordsOf(r), 0);
+  let rest = body;
+  if (usedTag) rest = rest.replace(new RegExp(`<${usedTag}\\b[^>]*>[\\s\\S]*?<\\/${usedTag}\\s*>`, "gi"), " ");
+  const boilerplateWords = ["nav", "header", "footer", "aside"].reduce((s, t) => s + grab(rest, t).reduce((a, r) => a + wordsOf(r), 0), 0);
+  return { mainWords, boilerplateWords, usedTag };
 }
 
 const GENERIC_ANCHORS = new Set(["click here", "here", "read more", "learn more", "more", "link", "this link", "click", "details", "more info", "read on"]);
@@ -182,10 +263,13 @@ export function analyzePageStructure(html: string, pageUrl: string): PageStructu
     title: facts.title,
     metaDescription: facts.metaDescription,
     lang: facts.lang,
+    markup: readMarkupDeclarations(html),
+    viewport: facts.viewportContent && facts.viewportContent.trim() ? facts.viewportContent.trim() : null,
     ogSiteName,
     ogTitle: facts.ogTitle,
     metaRobots: facts.robotsMeta,
     canonical,
+    hreflang: analyseHreflang(facts.hreflang, pageUrl, canonical?.resolved ? [canonical.resolved] : []),
     h1Count: h1Headings.length > 0 ? h1Headings.filter((h) => h.text).length : facts.h1Count,
     emptyH1Count: h1Headings.filter((h) => !h.text).length,
     h1Text: headings.filter((h) => h.level === 1 && h.text).map((h) => h.text).slice(0, 5),
@@ -205,5 +289,6 @@ export function analyzePageStructure(html: string, pageUrl: string): PageStructu
     wordCount: text ? text.split(/\s+/).length : 0,
     textBlocks: { sectionCount: segments.length, longest },
     afterH1,
+    contentShare: measureContentShare(html),
   };
 }
