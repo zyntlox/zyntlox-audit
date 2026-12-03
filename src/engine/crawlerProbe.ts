@@ -1,6 +1,7 @@
 import { CONTROL_USER_AGENT, CRAWLER_REGISTRY, CrawlerEntry } from "./crawlerRegistry";
 import { evaluateRobotsAccess } from "./robotsParser";
 import type { CrawlerProbe, CrawlerProbeStatus } from "./types";
+import { timeoutSignal } from "./fetchTimeout";
 
 /**
  * Simulated crawler access test (roadmap Stage 1).
@@ -65,7 +66,7 @@ async function request(url: string, userAgent: string, deps: Required<Pick<Probe
       const res = await deps.fetchImpl(current, {
         redirect: "manual",
         headers: { "User-Agent": userAgent, Accept: "text/html,*/*" },
-        signal: AbortSignal.timeout(deps.timeoutMs),
+        signal: timeoutSignal(deps.timeoutMs),
       });
       hints = [...new Set([...hints, ...cdnHintsOf(res.headers)])];
       await res.body?.cancel().catch(() => {});

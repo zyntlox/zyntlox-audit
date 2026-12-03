@@ -1,3 +1,4 @@
+import { directiveProblems, headerValueForGoogle, parseRobotsDirectives, restrictions, validDirectiveDate } from "./robotsMeta";
 import { CATEGORIES, CategoryKey, TEST_CATALOG, TestDef } from "./zgiTests";
 import type { CategoryScore, CrawlerProbe, GeoScoring, ScoreCoverage, ScoredTest, TestState } from "./types";
 
@@ -12,7 +13,7 @@ import type { CategoryScore, CrawlerProbe, GeoScoring, ScoreCoverage, ScoredTest
  * Weight-0 tests are reported but do not move the score.
  */
 
-export const ZGI_VERSION = "2.7";
+export const ZGI_VERSION = "3.7";
 
 /** Statistic figures at which citability credit reaches 1. A documented product choice. */
 export const STAT_FULL_AT = 5;
@@ -24,6 +25,8 @@ import type { SitemapAnalysis } from "./sitemapAnalysis";
 import { formatTokens, PageWeight } from "./pageWeight";
 import type { ContentAccess } from "./contentAccess";
 import type { PageStructure } from "./pageStructure";
+import type { AccessibilityAnalysis } from "./accessibilityAnalysis";
+import type { LlmsAnalysis, MarkdownNegotiation, ApiCatalogCheck } from "./llmsAnalysis";
 import type { OrgEntity, SchemaAnalysis } from "./schemaAnalysis";
 import { hasNoindex, snippetOptOut } from "./htmlFacts";
 import { median, type HttpAnalysis } from "./httpAnalysis";
@@ -35,6 +38,8 @@ export interface RobotsObservation {
 }
 
 export interface Observations {
+  /** Address of the audited page (used to tell the home page from other pages). */
+  pageUrl?: string | null;
   robots: Record<string, RobotsObservation>;
   /** Number of Sitemap: lines in robots.txt; null when robots.txt was not read. */
   sitemapCount: number | null;
@@ -50,6 +55,8 @@ export interface Observations {
   /** HTTP status of robots.txt and its size in bytes; null/absent when it was not read. */
   robotsStatus?: number | null;
   robotsBytes?: number | null;
+  /** Raw robots.txt text; null/absent when it was not read. */
+  robotsText?: string | null;
   /** False when the page was fetched without running scripts: structured data added by scripts is invisible, so "none found" proves nothing. Defaults to true. */
   pageRendered?: boolean;
   /** Sitemap analysis; null when it was not run. */
@@ -60,6 +67,14 @@ export interface Observations {
   contentAccess?: ContentAccess | null;
   /** Page structure facts; null when not measured. */
   structure?: PageStructure | null;
+  /** Accessibility tree and ARIA markup facts; null when not measured. */
+  accessibility?: AccessibilityAnalysis | null;
+  /** Links found in /llms.txt and a health sample; null when not measured (no llms.txt, or the check did not run). */
+  llms?: LlmsAnalysis | null;
+  /** Result of one Accept: text/markdown request; null when it could not be made. */
+  mdNeg?: MarkdownNegotiation | null;
+  /** One request for /.well-known/api-catalog; null when it could not be made. */
+  apiCatalog?: ApiCatalogCheck | null;
   /** JSON-LD inventory; null when not measured. */
   schema?: SchemaAnalysis | null;
   /** HTTP and server-response analysis; null when it was not run. */
@@ -75,6 +90,16 @@ interface Result {
 }
 
 const NOT_RENDERED = "None found in the served HTML. This page was fetched without running scripts, and scripts can add structured data, so absence is not proven.";
+/** True when a redirect points at the probed address itself (ignoring host case, a trailing slash, query and fragment): that is not a redirect to another page. */
+function redirectsToSamePage(probeUrl: string, location: string): boolean {
+  try {
+    const norm = (u: URL) => `${u.protocol}//${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, "")}`;
+    return norm(new URL(probeUrl)) === norm(new URL(location, probeUrl));
+  } catch { return false; }
+}
+/** Tests whose evidence comes from the page body (entity, citability, indexing tags, structure, accessibility). */
+const BODY_TESTS = /^GEO-(3\d\d|401|6\d\d|7\d\d|9\d\d)-/;
+const AX_MISSING = "The browser scrape did not return an accessibility tree for this page.";
 const NOT_MEASURED = (evidence: string): Result => ({ state: "not_tested", credit: null, evidence });
 const NA = (evidence: string): Result => ({ state: "not_applicable", credit: null, evidence });
 /** The Organization entity to judge: the first one with a name, else the first. undefined = not measured, null = none. */
@@ -208,6 +233,63 @@ function evaluate(def: TestDef, o: Observations): Result {
         ? pass(`robots.txt is ${kib} KiB (Google documents a limit of 500 KiB).`)
         : fail(`robots.txt is ${kib} KiB. Google documents a limit of 500 KiB and ignores content after it.`);
     }
+    case "GEO-510-404-HANDLING": {
+      const h = o.http;
+      if (!h || !h.notFoundProbe) return { state: "not_tested", credit: null, evidence: "The 404 probe was not run." };
+      const n = h.notFoundProbe;
+      if (n.outcome !== "ok" || n.status === null) return NOT_MEASURED(`The probe request did not complete (${n.outcome}).`);
+      if (n.status === 404 || n.status === 410) return pass(`A made-up path answered HTTP ${n.status}.`);
+      if (n.status >= 200 && n.status < 300) return fail(`A made-up path answered HTTP ${n.status} instead of 404. Google calls this a soft 404.`);
+      if (n.status >= 300 && n.status < 400 && n.followed && n.followed.finalStatus !== null) {
+        const fs = n.followed.finalStatus;
+        const via = `A made-up path answered HTTP ${n.status} and, after ${n.followed.hops} redirect(s), HTTP ${fs} at ${n.followed.finalUrl}`;
+        if (fs === 404 || fs === 410) return pass(`${via}.`);
+        if (fs >= 200 && fs < 300) return fail(`${via}, a live page instead of 404. Google calls this a soft 404.`);
+        return { state: "inconclusive", credit: null, evidence: `${via}, which may come from a firewall rather than the site's 404 handling.` };
+      }
+      if (n.status >= 300 && n.status < 400 && n.location && redirectsToSamePage(n.url, n.location)) {
+        return { state: "inconclusive", credit: null, evidence: `A made-up path answered HTTP ${n.status} and redirected to the same address (${n.location}), for example to add a slash or set a cookie. Redirects are not followed, so it is unknown whether that address then returns 404.` };
+      }
+      if (n.status >= 300 && n.status < 400) return fail(`A made-up path answered HTTP ${n.status} and redirected${n.location ? ` to ${n.location}` : ""} instead of returning 404. Google calls a redirect of missing pages to another page a soft 404 pattern.`);
+      return { state: "inconclusive", credit: null, evidence: `The made-up path answered HTTP ${n.status}, which may come from a firewall rather than the site's 404 handling.` };
+    }
+    case "GEO-511-ROBOTS-AVAILABLE": {
+      const status = o.robotsStatus;
+      if (status === undefined || status === null) return NOT_MEASURED("robots.txt was not read.");
+      return status >= 500 ? fail(`robots.txt answered HTTP ${status}. Google documents a 5xx answer as a temporary error that pauses its crawling.`) : pass(`robots.txt answered HTTP ${status}.`);
+    }
+    case "GEO-512-ROBOTS-CRAWL-DELAY": {
+      if (o.robotsStatus !== 200 || o.robotsText == null) return o.robotsStatus === undefined || o.robotsStatus === null ? NOT_MEASURED("robots.txt was not read.") : NA("No robots.txt file was served, so there is no Crawl-delay line to find.");
+      const n = o.robotsText.split(/\r?\n/).filter((l) => /^\s*crawl-delay\s*:/i.test(l)).length;
+      return n === 0 ? pass("No Crawl-delay line in robots.txt.") : fail(`${n} Crawl-delay line(s) in robots.txt. Google documents that it does not support Crawl-delay; other crawlers may.`);
+    }
+    case "GEO-513-SITEMAP-ABSOLUTE": {
+      if (o.robotsStatus !== 200 || o.robotsText == null) return o.robotsStatus === undefined || o.robotsStatus === null ? NOT_MEASURED("robots.txt was not read.") : NA("No robots.txt file was served.");
+      const lines = o.robotsText.split(/\r?\n/).map((l) => /^\s*sitemap\s*:\s*(\S+)/i.exec(l)?.[1]).filter((v): v is string => !!v);
+      if (lines.length === 0) return NA("robots.txt declares no sitemap.");
+      const bad = lines.filter((v) => !/^https?:\/\//i.test(v));
+      return bad.length === 0 ? pass(`${lines.length} Sitemap line(s), all full URLs.`) : fail(`${bad.length} of ${lines.length} Sitemap line(s) are not full URLs: ${bad.slice(0, 2).join(", ")}. Google documents that the sitemap URL must be fully qualified.`);
+    }
+    case "GEO-608-VIEWPORT": {
+      if (!o.structure) return NOT_MEASURED("The page HTML was not measured.");
+      if (o.structure.viewport === undefined) return NOT_MEASURED("The viewport was not read.");
+      return o.structure.viewport ? pass(`Viewport: ${o.structure.viewport}.`) : fail("No meta viewport tag found in the page HTML.");
+    }
+    case "GEO-808-DUPLICATE-TITLES": {
+      const c = o.crawl;
+      if (!c) return NOT_MEASURED("The multi-page crawl was not run.");
+      const groups = new Map<string, string[]>();
+      for (const p of c.pages) {
+        const title = p.isHtml && p.status >= 200 && p.status < 300 ? (p.title ?? "").replace(/\s+/g, " ").trim() : "";
+        if (title) groups.set(title.toLowerCase(), [...(groups.get(title.toLowerCase()) ?? []), title]);
+      }
+      const titled = [...groups.values()].reduce((a, g) => a + g.length, 0);
+      if (titled < 2) return NA("Fewer than two crawled pages have a title to compare.");
+      const dup = [...groups.values()].filter((g) => g.length > 1);
+      return dup.length === 0
+        ? pass(`${titled} crawled pages, all with distinct titles.`)
+        : fail(`${dup.length} title(s) shared by several pages, for example "${dup[0][0]}" on ${dup[0].length} pages.`);
+    }
     case "GEO-301-ORG-SCHEMA":
       if (!o.hasOrganization && o.pageRendered === false) return { state: "inconclusive", credit: null, evidence: NOT_RENDERED };
       return o.hasOrganization ? pass("Organization structured data found.") : fail("No Organization structured data found.");
@@ -220,6 +302,70 @@ function evaluate(def: TestDef, o: Observations): Result {
     case "GEO-201-LLMS-TXT":
       if (o.llmsStatus === null) return { state: "not_tested", credit: null, evidence: "/llms.txt was not checked." };
       return o.llmsStatus === 200 ? pass("/llms.txt returned HTTP 200.") : fail(`/llms.txt returned HTTP ${o.llmsStatus}.`);
+    case "GEO-207-LLMS-LINKS": {
+      if (o.llmsStatus === null) return NOT_MEASURED("/llms.txt was not checked.");
+      if (o.llmsStatus !== 200) return NA("No /llms.txt is published, so there are no links to check.");
+      const l = o.llms;
+      if (!l) return NOT_MEASURED("The links in /llms.txt were not analysed.");
+      if (l.linkCount === 0) return NA("/llms.txt contains no http(s) or site-relative links.");
+      if (l.sample.length === 0) return NA(`/llms.txt lists ${l.linkCount} link(s), all on other sites; only links on the audited site are requested.`);
+      const broken = l.sample.filter((s) => s.status === "broken");
+      const redirected = l.sample.filter((s) => s.status === "redirected").length;
+      const unclear = l.sample.filter((s) => s.status === "unclear").length;
+      const ok = l.sample.filter((s) => s.status === "ok").length;
+      const note = `${ok} of ${l.sample.length} sampled link(s) returned 2xx; ${redirected} redirected; ${unclear} unclear; ${broken.length} not found (404/410). ${l.linkCount} link(s) in the file.`;
+      if (broken.length > 0) return fail(`${note} Not found: ${broken.slice(0, 3).map((b) => b.url).join(", ")}.`);
+      if (unclear === l.sample.length) return { state: "inconclusive", credit: null, evidence: `${note} None could be confirmed.` };
+      return pass(note);
+    }
+    case "GEO-208-MARKDOWN-NEGOTIATION": {
+      const m = o.mdNeg;
+      if (!m) return NOT_MEASURED("The Accept: text/markdown request could not be made.");
+      if (m.httpStatus !== 200) return { state: "inconclusive", credit: null, evidence: `The page returned HTTP ${m.httpStatus} for the Markdown request, so negotiation could not be judged.` };
+      if (!m.markdown) return fail(`The page answered an Accept: text/markdown request with ${m.contentType ?? "no Content-Type"}, not text/markdown.`);
+      return m.varyAccept === false
+        ? fail("The page returned text/markdown but its Vary header does not include Accept, so caches may serve the wrong version.")
+        : pass("The page returned Content-Type: text/markdown for an Accept: text/markdown request.");
+    }
+    case "GEO-209-CONTENT-SIGNAL": {
+      if (o.robotsText === null || o.robotsText === undefined) return NA("robots.txt could not be read, so Content-Signal lines could not be looked for.");
+      const lines = o.robotsText.split(/\r?\n/).map((l) => /^\s*content-signal\s*:\s*(.*?)\s*(?:#.*)?$/i.exec(l)?.[1]).filter((v): v is string => v !== undefined);
+      if (lines.length === 0) return fail("No Content-Signal line in robots.txt.");
+      const valid = lines.filter((v) => v.split(",").every((p) => /^\s*[a-z-]+\s*=\s*(yes|no)\s*$/i.test(p)));
+      return valid.length > 0 ? pass(`Content-Signal: ${valid.slice(0, 3).join(" | ")}`) : fail(`Content-Signal line(s) found but not in the documented form name=yes|no: ${lines.slice(0, 2).join(" | ")}`);
+    }
+    case "GEO-210-CONTENT-USAGE": {
+      if (o.robotsText === null || o.robotsText === undefined) return NA("robots.txt could not be read, so Content-Usage lines could not be looked for.");
+      const lines = o.robotsText.split(/\r?\n/).map((l) => /^\s*content-usage\s*:\s*(.*?)\s*(?:#.*)?$/i.exec(l)?.[1]).filter((v): v is string => v !== undefined && v !== "");
+      return lines.length > 0 ? pass(`Content-Usage: ${lines.slice(0, 3).join(" | ")}`) : fail("No Content-Usage line in robots.txt.");
+    }
+    case "GEO-211-API-CATALOG": {
+      const a = o.apiCatalog;
+      if (!a) return NOT_MEASURED("The /.well-known/api-catalog request could not be made.");
+      if (a.linkset) return pass("HTTP 200 with media type application/linkset+json.");
+      if (a.httpStatus === 404 || a.httpStatus === 410) return fail(`/.well-known/api-catalog answered HTTP ${a.httpStatus}.`);
+      if (a.httpStatus === 200) return fail(`/.well-known/api-catalog answered HTTP 200 with ${a.contentType ?? "no Content-Type"}, not application/linkset+json.`);
+      return { state: "inconclusive", credit: null, evidence: `/.well-known/api-catalog answered HTTP ${a.httpStatus}, which may come from a firewall.` };
+    }
+    case "GEO-714-MAIN-CONTENT-SHARE": {
+      const c = o.structure?.contentShare;
+      if (!o.structure) return NOT_MEASURED("The page HTML was not analysed.");
+      if (!c) return NOT_MEASURED("The page's main-content share was not measured.");
+      if (!c.usedTag) return NA("The page has neither <main> nor <article>, so its main content cannot be isolated (GEO-707 reports the missing element).");
+      const total = c.mainWords + c.boilerplateWords;
+      if (total < 50) return NA(`Only ${total} words in the main and furniture regions together, too few to compare.`);
+      const pctMain = Math.round((c.mainWords / total) * 100);
+      const note = `${c.mainWords} words in <${c.usedTag}> against ${c.boilerplateWords} in <nav>, <header>, <footer> and <aside> outside it (${pctMain}% of those words are main content).`;
+      return c.mainWords >= c.boilerplateWords ? pass(note) : fail(note);
+    }
+    case "GEO-310-JSONLD-GRAPH-REFS": {
+      const sc = o.schema;
+      if (!sc) return NOT_MEASURED("The structured data was not analysed.");
+      if (!sc.graph || sc.graph.references === 0) return NA("The page's JSON-LD has no @id references to addresses on this site.");
+      return sc.graph.unresolved.length === 0
+        ? pass(`${sc.graph.references} same-site @id reference(s), all defined on the page.`)
+        : fail(`${sc.graph.unresolved.length} @id reference(s) point to nodes not defined on the page: ${sc.graph.unresolved.slice(0, 3).join(", ")}.`);
+    }
     case "GEO-202-SITEMAP-DIRECTIVE":
       if (o.sitemapCount === null) return { state: "not_tested", credit: null, evidence: "robots.txt was not read." };
       return o.sitemapCount > 0 ? pass(`Sitemap declared: ${o.firstSitemap}`) : fail("No Sitemap: line in robots.txt.");
@@ -231,6 +377,7 @@ function evaluate(def: TestDef, o: Observations): Result {
       if (m.httpStatus !== 200) return fail(`${m.sitemapUrl} returned HTTP ${m.httpStatus}.`);
       if (m.truncated) return { state: "inconclusive", credit: null, evidence: "The sitemap is too large to read in full, so its structure could not be checked." };
       if (m.xmlValid === false || m.kind === "unknown") return fail(`${m.sitemapUrl} is not a valid sitemap: ${m.xmlErrors[0] ?? "unknown problem"}.`);
+      if (m.urlCount === 0 && m.kind === "index" && m.childrenRead === 0 && m.childrenFailed > 0) return { state: "inconclusive", credit: null, evidence: `${m.sitemapUrl} is a sitemap index, but none of its ${m.childrenFailed} child sitemap(s) could be fetched (blocked, network error or timeout), so its URLs could not be checked.` };
       if (m.urlCount === 0) return fail(m.kind === "index" && m.childrenRead === 0 ? `${m.sitemapUrl} is a sitemap index but none of its child sitemaps could be read (${m.childrenFailed} failed).` : `${m.sitemapUrl} is valid XML but lists no URLs.`);
       if (m.limitExceeded) return { state: "warn", credit: 0.5, evidence: `${m.urlCount} URLs found; a single sitemap file may hold at most 50,000.` };
       const what = m.kind === "index" ? `sitemap index with ${m.childSitemaps} child sitemap(s), ${m.childrenRead} read` : "URL set";
@@ -249,6 +396,18 @@ function evaluate(def: TestDef, o: Observations): Result {
       const evidence = `Sampled ${m.sample.length} of ${m.urlCount} URL(s): ${ok} OK, ${redirected} redirected, ${broken} not found.${tail}`;
       const credit = ok / decisive;
       return { state: credit === 1 ? "pass" : credit === 0 ? "fail" : "warn", credit, evidence };
+    }
+    case "GEO-206-SITEMAP-LASTMOD-PLAUSIBLE": {
+      const m = o.sitemap;
+      if (!m) return NOT_MEASURED("The sitemap was not analysed.");
+      const valid = m.lastmodValid ?? 0;
+      if (m.lastmodTotal === 0 || valid < 2) return NA(valid < 2 && m.lastmodTotal > 0 ? "Fewer than 2 valid lastmod values, so plausibility cannot be judged." : "The sitemap has no lastmod values (the element is optional).");
+      const future = m.lastmodFuture ?? 0;
+      const days = m.lastmodDistinctDays ?? valid;
+      const identical = valid >= 5 && days === 1;
+      if (future === 0 && !identical) return pass(`${valid} valid lastmod value(s) on ${days} different day(s); none in the future.`);
+      const parts = [future > 0 ? `${future} lastmod value(s) are in the future` : null, identical ? `all ${valid} lastmod values carry the same day` : null].filter(Boolean).join("; ");
+      return fail(`${parts}. Google uses lastmod only if it is consistently and verifiably accurate.`);
     }
     case "GEO-205-SITEMAP-LASTMOD": {
       const m = o.sitemap;
@@ -342,6 +501,19 @@ function evaluate(def: TestDef, o: Observations): Result {
       const where = o.http ? "meta robots tag and X-Robots-Tag header" : "meta robots tag (the X-Robots-Tag header was not measured)";
       return pass(`No nosnippet or max-snippet:0 directive in the ${where}.`);
     }
+    case "GEO-607-HREFLANG": {
+      const s = o.structure;
+      if (!s) return NOT_MEASURED("The page HTML was not analysed.");
+      const h = s.hreflang;
+      if (!h) return NA("No hreflang annotations in the page HTML (they can also be sent in an HTTP Link header or an XML sitemap, which are not read).");
+      const problems: string[] = [];
+      if (h.invalid.length) problems.push(`malformed code${h.invalid.length === 1 ? "" : "s"}: ${h.invalid.slice(0, 5).join(", ")}`);
+      if (h.reservedRegion.length) problems.push(`region code Google ignores: ${h.reservedRegion.slice(0, 5).join(", ")}`);
+      if (!h.selfReference) problems.push("the page does not list itself");
+      if (h.conflicts.length) problems.push(`one code points to different URLs: ${h.conflicts.slice(0, 5).join(", ")}`);
+      const base = `${h.count} hreflang annotation${h.count === 1 ? "" : "s"}${h.xDefault ? " including x-default" : ", no x-default"}`;
+      return problems.length ? fail(`${base}; ${problems.join("; ")}.`) : pass(`${base}; every code is well formed and the page lists itself.`);
+    }
     // ---- content structure ---------------------------------------------------------------------
     case "GEO-702-TITLE": {
       const s = o.structure;
@@ -384,10 +556,73 @@ function evaluate(def: TestDef, o: Observations): Result {
     case "GEO-708-LINK-TEXT": {
       const s = o.structure;
       if (!s) return NOT_MEASURED("The page HTML was not analysed.");
+      // When the browser's accessibility tree was read, its names are used: they include aria-label,
+      // aria-labelledby and image alt, which a plain read of the HTML text misses.
+      const tree = o.accessibility?.tree;
+      if (tree) {
+        if (tree.links.total === 0) return NA("The accessibility tree has no links.");
+        const treeBad = tree.links.unnamed + tree.genericLinks;
+        const treeCounts = `${tree.links.total} links in the browser's accessibility tree`;
+        return treeBad === 0 ? pass(`${treeCounts}; none with generic or empty names.`) : fail(`${treeCounts}: ${tree.genericLinks} with a generic name, ${tree.links.unnamed} with no name.`);
+      }
       if (s.links.total === 0) return NA("The page has no links.");
       const bad = s.links.genericText + s.links.emptyText;
       const counts = `${s.links.total} links (${s.links.internal} internal, ${s.links.external} external)`;
       return bad === 0 ? pass(`${counts}; none with generic or empty text.`) : fail(`${counts}: ${s.links.genericText} with generic text, ${s.links.emptyText} with no text.`);
+    }
+    case "GEO-901-AX-BUTTON-NAMES":
+    case "GEO-902-AX-LINK-NAMES":
+    case "GEO-903-AX-FORM-LABELS": {
+      const t = o.accessibility?.tree;
+      if (!t) return NOT_MEASURED(AX_MISSING);
+      const [group, noun] = def.id === "GEO-901-AX-BUTTON-NAMES" ? [t.buttons, "buttons"] : def.id === "GEO-902-AX-LINK-NAMES" ? [t.links, "links"] : [t.fields, "form fields"];
+      if (group.total === 0) return NA(`The accessibility tree has no ${noun}.`);
+      const named = group.total - group.unnamed;
+      return group.unnamed === 0 ? pass(`${named} of ${group.total} ${noun} have a name.`) : fail(`${group.unnamed} of ${group.total} ${noun} have no accessible name (${named} are named).`);
+    }
+    case "GEO-904-AX-GENERIC-NAMES": {
+      const t = o.accessibility?.tree;
+      if (!t) return NOT_MEASURED(AX_MISSING);
+      if (t.buttons.total - t.buttons.unnamed + t.links.total - t.links.unnamed === 0) return NA("The accessibility tree has no named buttons or links.");
+      return t.genericNames.count === 0 ? pass("No button or link has a generic name.") : fail(`${t.genericNames.count} with a generic name: ${t.genericNames.examples.join(", ")}.`);
+    }
+    case "GEO-905-AX-MAIN-LANDMARK": {
+      const t = o.accessibility?.tree;
+      if (!t) return NOT_MEASURED(AX_MISSING);
+      if (t.main === 1) return pass(`One main landmark (also ${t.landmarks.navigation} navigation, ${t.landmarks.banner} banner, ${t.landmarks.contentinfo} contentinfo).`);
+      return fail(t.main === 0 ? "No main landmark in the accessibility tree." : `${t.main} main landmarks in the accessibility tree; a page should have one.`);
+    }
+    case "GEO-906-AX-HEADING-LEVELS": {
+      const t = o.accessibility?.tree;
+      if (!t) return NOT_MEASURED(AX_MISSING);
+      if (t.headings.total === 0) return NA("The accessibility tree has no headings.");
+      const h = t.headings;
+      return h.unnamed === 0 && h.skips === 0 ? pass(`${h.total} headings, all named, no skipped levels.`) : fail(`${h.total} headings: ${h.unnamed} unnamed, ${h.skips} skipped level(s).`);
+    }
+    case "GEO-907-AX-DUPLICATE-NAMES": {
+      const t = o.accessibility?.tree;
+      if (!t) return NOT_MEASURED(AX_MISSING);
+      if (t.links.total - t.links.unnamed === 0) return NA("The accessibility tree has no named links.");
+      return t.duplicateLinkNames.count === 0 ? pass("No link name is used for different URLs.") : fail(`${t.duplicateLinkNames.count} link name(s) used for different URLs: ${t.duplicateLinkNames.examples.join("; ")}.`);
+    }
+    case "GEO-908-AX-DIALOGS": {
+      const t = o.accessibility?.tree;
+      if (!t) return NOT_MEASURED(AX_MISSING);
+      if (t.dialogs.total === 0) return NA("No dialog is open in the accessibility tree.");
+      return t.dialogs.unnamed === 0 ? pass(`${t.dialogs.total} dialog(s), all named.`) : fail(`${t.dialogs.unnamed} of ${t.dialogs.total} dialog(s) have no name.`);
+    }
+    case "GEO-910-ARIA-HIDDEN-FOCUSABLE":
+    case "GEO-911-ARIA-BROKEN-REFS":
+    case "GEO-912-ARIA-INVALID-ROLES":
+    case "GEO-913-ARIA-CLICK-NO-ROLE": {
+      const m = o.accessibility?.markup;
+      if (!m) return NOT_MEASURED("The page HTML was not analysed.");
+      const [b, ok, bad] =
+        def.id === "GEO-910-ARIA-HIDDEN-FOCUSABLE" ? [m.ariaHiddenFocusable, "No focusable element has aria-hidden=\"true\".", "focusable element(s) with aria-hidden=\"true\""]
+        : def.id === "GEO-911-ARIA-BROKEN-REFS" ? [m.brokenAriaRefs, "Every aria-labelledby and aria-describedby id exists.", "reference(s) to an id that does not exist"]
+        : def.id === "GEO-912-ARIA-INVALID-ROLES" ? [m.invalidRoles, "Every role attribute holds a valid ARIA role.", "role attribute(s) with no valid ARIA role"]
+        : [m.clickWithoutRole, "No onclick attribute on a non-interactive element without a role.", "non-interactive element(s) with onclick and no role"];
+      return b.count === 0 ? pass(ok) : fail(`${b.count} ${bad}: ${b.examples.join(", ")}.`);
     }
     case "GEO-709-CONTENT-LENGTH": {
       const s = o.structure;
@@ -430,6 +665,138 @@ function evaluate(def: TestDef, o: Observations): Result {
       const quote = `"${a.text.slice(0, 80)}${a.text.length > 80 ? "…" : ""}"`;
       if (a.words >= ANSWER_MIN_WORDS && a.words <= ANSWER_MAX_WORDS) return pass(`The first paragraph after the H1 is ${a.words} words: ${quote}`);
       return fail(`The first paragraph after the H1 is ${a.words} words (the range checked is ${ANSWER_MIN_WORDS} to ${ANSWER_MAX_WORDS}): ${quote}`);
+    }
+    case "GEO-311-ARTICLE-DATES": {
+      const sc = o.schema;
+      if (!sc) return NOT_MEASURED("The structured data was not analysed.");
+      if (sc.articles.length === 0) return NA("No Article, BlogPosting or NewsArticle structured data on this page.");
+      const ISO = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
+      const valid = (s: string | null | undefined) => !!s && ISO.test(s.trim()) && !Number.isNaN(Date.parse(s.trim().replace(" ", "T")));
+      const hasTimeNoZone = (s: string) => /[T ]\d{2}:\d{2}/.test(s) && !/(Z|[+-]\d{2}:?\d{2})$/.test(s.trim());
+      const label = (x: SchemaAnalysis["articles"][number]) => `${x.type}${x.headline ? ` "${x.headline.slice(0, 50)}"` : ""}`;
+      const noPub = sc.articles.filter((x) => !valid(x.datePublished));
+      if (noPub.length > 0) return fail(`${noPub.length} of ${sc.articles.length} article(s) have no valid datePublished (ISO 8601): ${noPub.slice(0, 3).map((x) => `${label(x)} = ${x.datePublished ?? "missing"}`).join("; ")}.`);
+      const badMod = sc.articles.filter((x) => x.dateModified && (!valid(x.dateModified) || Date.parse(x.dateModified.replace(" ", "T")) < Date.parse((x.datePublished as string).replace(" ", "T"))));
+      const noZone = sc.articles.filter((x) => hasTimeNoZone(x.datePublished as string) || (x.dateModified ? hasTimeNoZone(x.dateModified) : false));
+      if (badMod.length > 0) return { state: "warn", credit: 0.5, evidence: `${badMod.length} article(s) have a dateModified that is not valid ISO 8601 or is earlier than datePublished: ${badMod.slice(0, 3).map((x) => `${label(x)} = ${x.dateModified}`).join("; ")}.` };
+      if (noZone.length > 0) return { state: "warn", credit: 0.5, evidence: `${noZone.length} article(s) give a time without a timezone; Google recommends one, otherwise it assumes Googlebot's timezone.` };
+      return pass(`${sc.articles.length} article(s), each with a valid datePublished${sc.articles.some((x) => x.dateModified) ? " and a consistent dateModified" : ""}.`);
+    }
+    case "GEO-609-CHARSET": {
+      const m = o.structure?.markup;
+      const headerCharset = o.http?.contentType ? /charset\s*=\s*"?([A-Za-z0-9_.:-]+)/i.exec(o.http.contentType)?.[1] ?? null : null;
+      if (!m && !o.http) return NOT_MEASURED("Neither the page markup nor the response headers were analysed.");
+      const meta = m?.charset;
+      const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (headerCharset && meta?.value && norm(headerCharset) !== norm(meta.value)) return fail(`The Content-Type header says charset=${headerCharset} but <meta charset> says ${meta.value}. W3C advises that they agree.`);
+      if (meta?.value && meta.withinFirst1024Bytes === false) return fail(`<meta charset="${meta.value}"> appears after the first 1024 bytes of the HTML, where browsers may no longer look for it.`);
+      const value = headerCharset ?? meta?.value ?? null;
+      if (!value) return m ? fail("No character encoding is declared in the Content-Type header or in a <meta charset> tag.") : { state: "inconclusive", credit: null, evidence: "The Content-Type header carries no charset, and the page markup was not analysed." };
+      return norm(value) === "utf8" ? pass(`Encoding declared as ${value}${headerCharset ? " in the Content-Type header" : " by <meta charset> within the first 1024 bytes"}.`) : { state: "warn", credit: 0.5, evidence: `Encoding declared as ${value}; W3C recommends UTF-8.` };
+    }
+    case "GEO-610-DATA-NOSNIPPET": {
+      const d = o.structure?.markup?.dataNosnippet;
+      if (!o.structure) return NOT_MEASURED("The page HTML was not analysed.");
+      if (!d) return NOT_MEASURED("data-nosnippet usage was not measured.");
+      if (d.total === 0) return NA("The page does not use data-nosnippet.");
+      return d.invalid.length > 0
+        ? fail(`${d.total} element(s) carry data-nosnippet; it is not supported on: ${d.invalid.slice(0, 4).map((t) => `<${t}>`).join(", ")} (Google supports span, div and section).`)
+        : pass(`${d.total} element(s) carry data-nosnippet, all span, div or section.`);
+    }
+    case "GEO-611-HTML-LANG": {
+      if (!o.structure) return NOT_MEASURED("The page HTML was not analysed.");
+      const lang = o.structure.lang?.trim() ?? "";
+      if (!lang) return fail("The <html> element has no lang attribute.");
+      return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(lang) ? pass(`<html lang="${lang}">`) : fail(`<html lang="${lang}"> is not a well-formed language tag.`);
+    }
+    case "GEO-612-CANONICAL-ABSOLUTE": {
+      if (!o.structure) return NOT_MEASURED("The page HTML was not analysed.");
+      const c = o.structure.canonical;
+      if (!c) return NA("The page declares no canonical URL (GEO-604 covers presence).");
+      return /^https?:\/\//i.test(c.href.trim()) ? pass(`The canonical URL is a full address: ${c.href.trim().slice(0, 120)}`) : fail(`The canonical href is "${c.href.trim().slice(0, 120)}", not a full address (Google advises absolute paths).`);
+    }
+    case "GEO-613-ROBOTS-META-VALID": {
+      if (!o.structure) return NOT_MEASURED("The page HTML was not analysed.");
+      const v = o.structure.metaRobots;
+      if (!v) return NA("The page has no meta robots or googlebot tag.");
+      const pr = directiveProblems(parseRobotsDirectives(v));
+      const bad = [...pr.unknown.map((x) => `${x} (not a documented directive)`), ...pr.badValue.map((x) => `${x} (value not allowed)`)];
+      if (bad.length > 0) return fail(`The meta robots tag says "${v}". Problem(s): ${examples(bad)}.`);
+      const soft = [...pr.ignored.map((x) => `${x} (Google ignores it)`), ...pr.unlisted.map((x) => `${x} (not in Google's list)`)];
+      if (soft.length > 0) return { state: "warn", credit: 0.5, evidence: `The meta robots tag says "${v}". Note: ${examples(soft)}.` };
+      return pass(`The meta robots tag says "${v}"; every directive is one Google documents.`);
+    }
+    case "GEO-614-UNAVAILABLE-AFTER": {
+      if (!o.structure) return NOT_MEASURED("The page HTML was not analysed.");
+      const ua = parseRobotsDirectives(o.structure.metaRobots).unavailableAfter;
+      if (ua === null) return NA("The meta robots tag does not use unavailable_after.");
+      return validDirectiveDate(ua) ? pass(`unavailable_after: ${ua}`) : fail(`unavailable_after: ${ua} cannot be read as a date; Google ignores the rule without a valid date.`);
+    }
+    case "GEO-615-ROBOTS-CONFLICT": {
+      if (!o.structure) return NOT_MEASURED("The page HTML was not analysed.");
+      const meta = o.structure.metaRobots;
+      const header = o.http ? o.http.xRobotsTag : null;
+      if (!meta || !header) return NA(`Only one of the meta robots tag and the X-Robots-Tag header is present${o.http ? "" : " (the header was not measured)"}.`);
+      const hv = headerValueForGoogle(header);
+      const a = restrictions(parseRobotsDirectives(meta));
+      const b = restrictions(parseRobotsDirectives(hv));
+      const show = (x: Set<string>) => (x.size ? [...x].sort().join(", ") : "no restriction");
+      const differs = [...a].some((x) => !b.has(x)) || [...b].some((x) => !a.has(x));
+      return differs ? fail(`The meta robots tag sets ${show(a)} and the X-Robots-Tag header sets ${show(b)}. Google applies the most restrictive.`) : pass(`Both set ${show(a)}.`);
+    }
+    case "GEO-616-CRAWLABLE-LINKS": {
+      if (!o.structure) return NOT_MEASURED("The page HTML was not analysed.");
+      const a = o.structure.markup?.anchors;
+      if (!a) return NOT_MEASURED("Link markup was not measured.");
+      if (a.total === 0) return NA("The page has no <a> elements.");
+      const bad = a.scriptOnly + a.javascriptHref;
+      if (bad === 0) return pass(`${a.total} <a> element(s); none relies on a script instead of an href and none uses a javascript: href.`);
+      return fail(`${bad} of ${a.total} <a> element(s) work only through a script (${a.scriptOnly} without href, ${a.javascriptHref} with a javascript: href): ${examples(a.samples)}.`);
+    }
+    case "GEO-617-OPEN-GRAPH": {
+      if (!o.structure) return NOT_MEASURED("The page HTML was not analysed.");
+      const found = o.structure.markup?.openGraph;
+      if (!found) return NOT_MEASURED("Open Graph tags were not measured.");
+      const need = ["title", "type", "image", "url"];
+      const missing = need.filter((k) => !found.includes(k));
+      if (missing.length === 0) return pass("og:title, og:type, og:image and og:url are all present.");
+      return fail(found.length === 0 ? "No Open Graph tags found." : `Missing: ${missing.map((k) => `og:${k}`).join(", ")} (found: ${found.map((k) => `og:${k}`).join(", ")}).`);
+    }
+    case "GEO-618-TITLE-SINGLE": {
+      if (!o.structure) return NOT_MEASURED("The page HTML was not analysed.");
+      const n = o.structure.markup?.titleCount;
+      if (n === undefined) return NOT_MEASURED("The number of <title> elements was not measured.");
+      if (n === 0) return NA("The page has no <title> (GEO-702 covers that).");
+      return n === 1 ? pass("One <title> element.") : fail(`${n} <title> elements found; the HTML Standard allows no more than one.`);
+    }
+    case "GEO-312-WEBSITE-SCHEMA": {
+      const sc = o.schema;
+      if (!sc) return NOT_MEASURED("The structured data was not analysed.");
+      let isHome = false;
+      try { const u = o.pageUrl ? new URL(o.pageUrl) : null; isHome = u !== null && (u.pathname === "/" || u.pathname === ""); } catch { isHome = false; }
+      if (!o.pageUrl) return NOT_MEASURED("The address of the audited page was not given.");
+      if (!isHome) return NA("This is not the home page; Google asks for WebSite structured data on the home page.");
+      const ws = sc.websites ?? [];
+      if (ws.length === 0) return fail(`No WebSite structured data on the home page.${o.pageRendered === false ? " " + NOT_RENDERED : ""}`);
+      const ok = ws.find((w) => w.name && w.url);
+      if (ok) return pass(`WebSite "${ok.name}" with url ${ok.url}.`);
+      return fail(`WebSite structured data lacks ${ws.every((w) => !w.name) ? "name" : "url"} (Google lists name and url as required).`);
+    }
+    case "GEO-313-BREADCRUMB": {
+      const sc = o.schema;
+      if (!sc) return NOT_MEASURED("The structured data was not analysed.");
+      const lists = sc.breadcrumbs ?? [];
+      if (lists.length === 0) return NA("The page has no BreadcrumbList structured data.");
+      const problems: string[] = [];
+      lists.forEach((l, i) => {
+        const tag = lists.length > 1 ? `List ${i + 1}: ` : "";
+        if (l.items.length < 2) problems.push(`${tag}${l.items.length} item(s); Google needs at least two`);
+        l.items.forEach((it, j) => {
+          const miss = [it.position ? null : "position", it.name ? null : "name", it.hasItem || j === l.items.length - 1 ? null : "item"].filter(Boolean);
+          if (miss.length) problems.push(`${tag}item ${j + 1} lacks ${miss.join(" and ")}`);
+        });
+      });
+      return problems.length ? fail(`${examples(problems)}.`) : pass(`${lists.length} BreadcrumbList(s), each with at least two complete items.`);
     }
     case "GEO-309-AUTHOR-PERSON": {
       const sc = o.schema;
@@ -554,7 +921,17 @@ function evaluate(def: TestDef, o: Observations): Result {
 const SCORABLE: TestState[] = ["pass", "warn", "fail"];
 
 export function scoreAudit(o: Observations): GeoScoring {
-  const evaluated = TEST_CATALOG.map((def) => ({ def, r: evaluate(def, o) }));
+  // When the page itself was refused (401/403/429), what was read is a firewall's block page, not the
+  // site. Tests that read the page body are then reported as not verified (and so left out of the score),
+  // never failed on the block page's content. Site-level tests (robots.txt, sitemap, TLS, headers) are unaffected.
+  const finalStatus = o.http?.chainOutcome === "ok" ? o.http.finalStatus : null;
+  const pageRefused = finalStatus === 401 || finalStatus === 403 || finalStatus === 429;
+  const evaluated = TEST_CATALOG.map((def) => {
+    if (pageRefused && BODY_TESTS.test(def.id)) {
+      return { def, r: { state: "inconclusive", credit: null, evidence: `The page itself answered HTTP ${finalStatus} to an ordinary browser request, so what was read is probably a firewall's block page, not the site's content. Not verified, not scored.` } as Result };
+    }
+    return { def, r: evaluate(def, o) };
+  });
 
   // Category denominators: only tests that apply, were tested and carry weight.
   const catWeight = new Map<CategoryKey, number>();

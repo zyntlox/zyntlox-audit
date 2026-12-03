@@ -1,6 +1,7 @@
 import { checkPublicUrl } from "./urlSafety";
 import { hasNoindex, parseHtmlFacts } from "./htmlFacts";
 import { readableText } from "./pageWeight";
+import { timeoutSignal } from "./fetchTimeout";
 
 /**
  * Bounded multi-page crawl (roadmap Stage 3). Starting from the page already analysed, it follows
@@ -102,6 +103,8 @@ export interface SiteCrawl {
   /** Raw internal URLs seen, capped. */
   discoveredUrls: string[];
   testedAt: string;
+  /** URLs left unfetched because the caller's skipUrl rule (robots.txt) disallowed them. */
+  skippedByRobots?: number;
 }
 
 /** What the crawl needs to know about the page it starts from (so the page HTML need not be kept). */
@@ -126,9 +129,23 @@ export function makeCrawlSeed(html: string, url: string): CrawlSeed {
 export interface CrawlDeps {
   fetchImpl?: typeof fetch;
   allowUrl?: (url: string) => Promise<boolean>;
+  /** Return true to leave a URL unfetched (for example, robots.txt disallows it). Counted in `skippedByRobots`. */
+  skipUrl?: (url: string) => boolean;
   now?: () => Date;
   timeBudgetMs?: number;
   maxFetch?: number;
+  /** Parallel requests (default 5). */
+  concurrency?: number;
+  /** Pause after each request of a worker, in ms (default 0). Lets a caller crawl politely. */
+  delayMs?: number;
+  /** Called with every fetched HTML page (status 200) so a caller can analyse it without the crawl keeping the HTML. */
+  /** Retries when a page answers 429 or 503, with exponential backoff (honouring Retry-After). Default 0: the website does not retry. */
+  retries?: number;
+  /** First backoff in ms (doubles each retry; default 1000). */
+  backoffBaseMs?: number;
+  /** Most distinct URLs to remember (default 5000). */
+  maxDiscovered?: number;
+  onPage?: (page: { url: string; html: string; headers: Headers }) => void | Promise<void>;
 }
 
 // ---------------------------------------------------------------- pure helpers
@@ -278,7 +295,7 @@ export async function crawlSite(seed: CrawlSeed, deps: CrawlDeps = {}): Promise<
       const r = referrers.get(l);
       if (r) r.count++;
       else referrers.set(l, { first: from, count: 1 });
-      if (!known.has(l) && discovered.length < MAX_DISCOVERED) {
+      if (!known.has(l) && discovered.length < (deps.maxDiscovered ?? MAX_DISCOVERED)) {
         known.add(l);
         discovered.push(l);
         const sp = spellingOf(l);
@@ -296,11 +313,23 @@ export async function crawlSite(seed: CrawlSeed, deps: CrawlDeps = {}): Promise<
     const base: CrawledPage = { url, pageType: classifyPageType(url), status: 0, location: null, isHtml: false, canonical: null, noindex: false, title: null, readableChars: 0, linkedFrom: ref?.first ?? null, referrers: ref?.count ?? 0 };
     try {
       if (!(await allow(url))) return { page: base, links: [] };
-      const res = await doFetch(url, {
+      let res = await doFetch(url, {
         redirect: "manual",
         headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml,*/*" },
-        signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
+        signal: timeoutSignal(PAGE_TIMEOUT_MS),
       });
+      // Too Many Requests / Service Unavailable: wait and try again instead of recording a false failure.
+      for (let attempt = 0; attempt < (deps.retries ?? 0) && (res.status === 429 || res.status === 503); attempt++) {
+        const ra = Number(res.headers.get("retry-after"));
+        const wait = Math.min(Number.isFinite(ra) && ra > 0 ? ra * 1000 : (deps.backoffBaseMs ?? 1000) * 2 ** attempt, 30_000);
+        await res.body?.cancel().catch(() => {});
+        await new Promise((r) => setTimeout(r, wait));
+        res = await doFetch(url, {
+          redirect: "manual",
+          headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml,*/*" },
+          signal: timeoutSignal(PAGE_TIMEOUT_MS),
+        });
+      }
       base.status = res.status;
       const loc = res.headers.get("location");
       if (res.status >= 300 && res.status < 400 && loc) {
@@ -322,6 +351,7 @@ export async function crawlSite(seed: CrawlSeed, deps: CrawlDeps = {}): Promise<
       base.noindex = hasNoindex(facts.robotsMeta) || /(^|[\s,])(noindex|none)\b/i.test(res.headers.get("x-robots-tag") ?? "");
       base.title = facts.title;
       base.readableChars = readableText(html).length;
+      if (deps.onPage) await Promise.resolve(deps.onPage({ url, html, headers: res.headers })).catch(() => {});
       return { page: base, links: extractInternalLinks(html, url) };
     } catch {
       return { page: base, links: [] };
@@ -329,16 +359,22 @@ export async function crawlSite(seed: CrawlSeed, deps: CrawlDeps = {}): Promise<
   };
 
   let fetchedCount = 0;
+  let skipped = 0;
   const worker = async () => {
     while (queue.length > 0 && fetchedCount < maxFetch && Date.now() - started < budget) {
       const url = queue.shift()!;
+      if (deps.skipUrl?.(url)) {
+        skipped++;
+        continue;
+      }
       fetchedCount++;
       const { page, links } = await fetchOne(url);
       pages.push(page);
       addLinks(links, url);
+      if (deps.delayMs) await new Promise((r) => setTimeout(r, deps.delayMs));
     }
   };
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+  await Promise.all(Array.from({ length: Math.max(1, deps.concurrency ?? CONCURRENCY) }, worker));
 
   // Referrer counts for pages fetched early may have grown after they were recorded.
   for (const p of pages) {
@@ -356,6 +392,7 @@ export async function crawlSite(seed: CrawlSeed, deps: CrawlDeps = {}): Promise<
     discoveredKeys: [...new Set(discovered.map(variantKey))],
     discoveredUrls: discovered,
     testedAt: now().toISOString(),
+    ...(deps.skipUrl ? { skippedByRobots: skipped } : {}),
   };
 }
 

@@ -1,5 +1,6 @@
 import { connect } from "node:tls";
 import { checkPublicUrl } from "./urlSafety";
+import { timeoutSignal } from "./fetchTimeout";
 
 /**
  * HTTP and server-response analysis (roadmap Stage 2, module 3). Every value is measured from real
@@ -62,7 +63,19 @@ export interface HttpAnalysis {
     finalStatus: number | null;
   } | null;
   cert: CertInfo | null;
+  /** What the site answers for a made-up path on the same origin. null when it was not probed. */
+  notFoundProbe: {
+    url: string;
+    outcome: "ok" | "blocked" | "timeout" | "error";
+    status: number | null;
+    location: string | null;
+    /** When the first answer was a redirect: where up to 3 further hops ended (status null if they could not be followed). */
+    followed?: { finalStatus: number | null; finalUrl: string; hops: number } | null;
+  } | null;
 }
+
+/** A fixed, deliberately unlikely path: the same request every audit, so results are comparable. */
+export const NOT_FOUND_PROBE_PATH = "/zyntlox-404-probe-7f3a9c/";
 
 export interface HttpDeps {
   fetchImpl?: typeof fetch;
@@ -111,7 +124,7 @@ async function oneRequest(f: Fetcher, url: string): Promise<{ hop: Hop; headers:
     const res = await f.fetchImpl(url, {
       redirect: "manual",
       headers: { "User-Agent": UA, Accept: "text/html,*/*", "Accept-Encoding": "gzip, br" },
-      signal: AbortSignal.timeout(HOP_TIMEOUT_MS),
+      signal: timeoutSignal(HOP_TIMEOUT_MS),
     });
     const ms = Date.now() - started; // time to response headers
     await res.body?.cancel().catch(() => {});
@@ -148,7 +161,7 @@ export async function analyzeHttp(startUrl: string, deps: HttpDeps = {}): Promis
   const out: HttpAnalysis = {
     testedAt: now().toISOString(), startUrl, chain: [], chainOutcome: "error", redirectCount: 0, finalUrl: null, finalStatus: null,
     contentType: null, contentEncoding: null, contentLength: null, cacheControl: null, etag: null, lastModified: null,
-    xRobotsTag: null, server: null, latencySamplesMs: [], httpProbe: null, cert: null,
+    xRobotsTag: null, server: null, latencySamplesMs: [], httpProbe: null, cert: null, notFoundProbe: null,
   };
 
   // 1. The redirect chain from the submitted URL.
@@ -216,14 +229,44 @@ export async function analyzeHttp(startUrl: string, deps: HttpDeps = {}): Promis
     if (u.protocol === "https:") httpsPort = Number(u.port) || 443;
   } catch {}
   if (host) {
-    const [probe, cert] = await Promise.all([
+    const [probe, cert, nf] = await Promise.all([
       probeHttp(f, host),
       (out.finalUrl ?? startUrl).startsWith("https:") ? (deps.certImpl ?? ((h, p) => observeCertificate(h, p, now().getTime())))(host, httpsPort) : Promise.resolve(null),
+      probeNotFound(f, out.finalUrl ?? startUrl),
     ]);
     out.httpProbe = probe;
     out.cert = cert;
+    out.notFoundProbe = nf;
   }
   return out;
+}
+
+async function probeNotFound(f: Fetcher, base: string): Promise<NonNullable<HttpAnalysis["notFoundProbe"]>> {
+  let url: string;
+  try {
+    url = new URL(NOT_FOUND_PROBE_PATH, base).toString();
+  } catch {
+    return { url: base, outcome: "error", status: null, location: null };
+  }
+  // One request, redirects NOT followed: a redirect is itself the answer being measured.
+  const r = await oneRequest(f, url);
+  if (typeof r === "string") return { url, outcome: r, status: null, location: null };
+  const first = { url, outcome: "ok" as const, status: r.hop.status, location: r.hop.location };
+  if (!(r.hop.status >= 300 && r.hop.status < 400 && r.hop.location)) return first;
+  // The first answer is a redirect: follow up to 3 more hops (each checked by oneRequest's URL guard) to see
+  // what the made-up path finally answers, since a redirect to a 404 is fine and a redirect to a live page is a soft 404.
+  let cur = resolveLoc(r.hop.location, url);
+  let hops = 1;
+  let finalStatus: number | null = null;
+  while (cur && hops <= 3) {
+    const n = await oneRequest(f, cur);
+    if (typeof n === "string") { finalStatus = null; break; }
+    finalStatus = n.hop.status;
+    if (n.hop.status >= 300 && n.hop.status < 400 && n.hop.location) { cur = resolveLoc(n.hop.location, cur); hops++; continue; }
+    break;
+  }
+  const done = finalStatus !== null && !(finalStatus >= 300 && finalStatus < 400);
+  return { ...first, followed: { finalStatus: done ? finalStatus : null, finalUrl: cur ?? url, hops } };
 }
 
 async function probeHttp(f: Fetcher, host: string): Promise<NonNullable<HttpAnalysis["httpProbe"]>> {

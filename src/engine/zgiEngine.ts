@@ -3,6 +3,8 @@ import type { HttpAnalysis } from "./httpAnalysis";
 import type { PageWeight } from "./pageWeight";
 import type { ContentAccess } from "./contentAccess";
 import type { PageStructure } from "./pageStructure";
+import type { AccessibilityAnalysis } from "./accessibilityAnalysis";
+import type { LlmsAnalysis, MarkdownNegotiation, ApiCatalogCheck } from "./llmsAnalysis";
 import type { SchemaAnalysis } from "./schemaAnalysis";
 import { buildCrawlReport, type SiteCrawl } from "./siteCrawl";
 import { EngineStatus, ForensicData, GeoAuditResult, GeoCheck, CrawlerProbe, Problem } from "./types";
@@ -39,9 +41,23 @@ export interface EngineExtras {
   /** The server's own HTML weight, when pageWeight is the rendered page. */
   servedPageWeight?: PageWeight | null;
   structure?: PageStructure | null;
+  accessibility?: AccessibilityAnalysis | null;
+  llms?: LlmsAnalysis | null;
+  mdNeg?: MarkdownNegotiation | null;
+  apiCatalog?: ApiCatalogCheck | null;
   schema?: SchemaAnalysis | null;
   crawl?: SiteCrawl | null;
 }
+
+/**
+ * Every measurement the engine accepts. `satisfies` makes this list fail to compile when a field is
+ * added to EngineExtras without being listed, and the CLI's parity test then fails until the CLI
+ * supplies it too, so the website and the command line cannot drift apart silently.
+ */
+export const ENGINE_EXTRAS_KEYS = {
+  sitemap: true, http: true, pageWeight: true, contentAccess: true, servedPageWeight: true, structure: true,
+  accessibility: true, llms: true, mdNeg: true, apiCatalog: true, schema: true, crawl: true,
+} as const satisfies Record<keyof EngineExtras, true>;
 
 export function computeZgiMathematicalAudit(
   siteUrl: string,
@@ -52,7 +68,7 @@ export function computeZgiMathematicalAudit(
   extras: EngineExtras = {}
 ): GeoAuditResult {
   const text = markdown || "";
-  const { sitemap = null, http = null, pageWeight = null, contentAccess = null, servedPageWeight = null, structure = null, schema = null, crawl = null } = extras;
+  const { sitemap = null, http = null, pageWeight = null, contentAccess = null, servedPageWeight = null, structure = null, accessibility = null, llms = null, mdNeg = null, apiCatalog = null, schema = null, crawl = null } = extras;
 
   // 1. robots.txt, evaluated per RFC 9309 for every registered crawler.
   const crawlerResults = CRAWLER_REGISTRY.map((spec) => {
@@ -85,6 +101,7 @@ export function computeZgiMathematicalAudit(
   const sitemaps = forensicData?.robots?.sitemapsFound ?? [];
 
   const observations: Observations = {
+    pageUrl: siteUrl,
     robots: Object.fromEntries(crawlerResults.map((b) => [b.token, { state: b.state, evidence: b.matchedRule }])),
     sitemapCount: forensicData?.robots ? sitemaps.length : null,
     firstSitemap: sitemaps[0] ?? null,
@@ -98,12 +115,17 @@ export function computeZgiMathematicalAudit(
     llmsStatus: forensicData?.llmsTxt ? forensicData.llmsTxt.status : null,
     robotsStatus: forensicData?.robots ? forensicData.robots.status : null,
     robotsBytes: forensicData?.robots?.rawText != null ? new TextEncoder().encode(forensicData.robots.rawText).length : null,
+    robotsText: forensicData?.robots?.rawText ?? null,
     pageRendered,
     sitemap,
     http,
     pageWeight,
     contentAccess,
     structure,
+    accessibility,
+    llms,
+    mdNeg,
+    apiCatalog,
     schema,
     crawl,
   };
@@ -111,7 +133,7 @@ export function computeZgiMathematicalAudit(
   const scoring = scoreAudit(observations);
   const geoScore = scoring.score;
   const grade: GeoAuditResult["grade"] =
-    geoScore >= 80 ? "AI-Dominant" : geoScore >= 60 ? "AI-Ready" : geoScore > 0 ? "At Risk" : "Invisible to AI";
+    geoScore >= 80 ? "Strong" : geoScore >= 60 ? "Good" : geoScore > 0 ? "Needs work" : "Not accessible";
 
   // Per-engine crawler access: what robots.txt says about each engine's own bots. This is access
   // only; it does not say whether the engine visits, indexes or cites the site.
@@ -205,6 +227,7 @@ export function computeZgiMathematicalAudit(
     findings,
     pageWeight,
     servedPageWeight,
+    accessibility,
     crawl: crawl ? buildCrawlReport(crawl, sitemap?.locs ?? null) : null,
   };
 }

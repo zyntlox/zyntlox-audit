@@ -108,11 +108,30 @@ describe("render", () => {
 });
 
 describe("parseArgs --max-pages", () => {
-  it("accepts 1 to 50 and rejects the rest", () => {
+  it("accepts 1 to 10000 and rejects the rest", () => {
     assert.equal(parseArgs(["a.com", "--max-pages", "10"]).maxPages, 10);
     assert.match(parseArgs(["a.com", "--max-pages", "0"]).error ?? "", /--max-pages/);
-    assert.match(parseArgs(["a.com", "--max-pages", "51"]).error ?? "", /--max-pages/);
+    assert.match(parseArgs(["a.com", "--max-pages", "10001"]).error ?? "", /--max-pages/);
     assert.match(parseArgs(["a.com", "--max-pages", "x"]).error ?? "", /--max-pages/);
+    assert.equal(parseArgs(["a.com", "--max-pages", "500"]).maxPages, 500);
     assert.equal(parseArgs(["a.com"]).maxPages, undefined);
+  });
+});
+
+describe("parseArgs --probe-all", () => {
+  it("is off by default and on with the flag", () => {
+    assert.equal(parseArgs(["a.com"]).probeAll, false);
+    assert.equal(parseArgs(["a.com", "--probe-all"]).probeAll, true);
+  });
+});
+
+import { existsSync, readFileSync } from "node:fs";
+import { CLI_VERSION } from "./cli";
+describe("CLI version", () => {
+  it("package.json and the CLI report the same version", () => {
+    // The package file sits one folder above src/ here and two above src/cli/ in the public layout.
+    const file = ["../package.json", "../../package.json"].map((p) => new URL(p, import.meta.url)).find((u) => existsSync(u));
+    assert.ok(file, "package.json not found");
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).version, CLI_VERSION);
   });
 });

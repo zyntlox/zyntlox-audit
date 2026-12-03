@@ -89,4 +89,24 @@ describe("analyzeHttp", () => {
     assert.equal(median([300, 100, 200]), 200);
     assert.equal(median([]), null);
   });
+
+  it("probes one made-up path on the final origin, records the first answer, then follows its redirect to see where it ends", async () => {
+    const { r, calls } = await run("https://a.test/", {
+      "https://a.test/": { status: 200, headers: { "content-type": "text/html" } },
+      "http://a.test/": { status: 301, location: "https://a.test/" },
+      "https://a.test/zyntlox-404-probe-7f3a9c/": { status: 302, location: "https://a.test/" },
+    });
+    assert.deepEqual(r.notFoundProbe, { url: "https://a.test/zyntlox-404-probe-7f3a9c/", outcome: "ok", status: 302, location: "https://a.test/", followed: { finalStatus: 200, finalUrl: "https://a.test/", hops: 1 } });
+    assert.equal(calls.filter((c) => c.includes("zyntlox-404-probe")).length, 1);
+  });
+
+  it("reports an unreachable probe as an error, not as a status", async () => {
+    const { r } = await run("https://a.test/", {
+      "https://a.test/": { status: 200, headers: { "content-type": "text/html" } },
+      "http://a.test/": { status: 301, location: "https://a.test/" },
+      "https://a.test/zyntlox-404-probe-7f3a9c/": "throw",
+    });
+    assert.equal(r.notFoundProbe?.status, null);
+    assert.notEqual(r.notFoundProbe?.outcome, "ok");
+  });
 });

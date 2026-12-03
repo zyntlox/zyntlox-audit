@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { Observations, scoreAudit, ZGI_VERSION } from "./zgiScoring";
 import { CATEGORIES, TEST_CATALOG } from "./zgiTests";
-import { CRAWLER_REGISTRY } from "./crawlerRegistry";
+import { CRAWLER_REGISTRY, crawlerByToken } from "./crawlerRegistry";
 import type { CrawlerProbe } from "./types";
 import type { SitemapAnalysis } from "./sitemapAnalysis";
 import type { HttpAnalysis } from "./httpAnalysis";
@@ -33,7 +33,8 @@ const goodHttp = (over: Partial<HttpAnalysis> = {}): HttpAnalysis => ({
   redirectCount: 0, finalUrl: "https://x.test/", finalStatus: 200, contentType: "text/html; charset=utf-8", contentEncoding: "br", contentLength: 40000,
   cacheControl: "max-age=60", etag: null, lastModified: null, xRobotsTag: null, server: "nginx", latencySamplesMs: [120, 110, 130],
   httpProbe: { reached: true, firstStatus: 301, firstLocation: "https://x.test/", reachedHttps: true, finalStatus: 200 },
-  cert: { authorized: true, authorizationError: null, validTo: "2027-01-01T00:00:00.000Z", daysLeft: 54, issuer: "Test CA" }, ...over,
+  cert: { authorized: true, authorizationError: null, validTo: "2027-01-01T00:00:00.000Z", daysLeft: 54, issuer: "Test CA" },
+  notFoundProbe: { url: "https://x.test/zyntlox-404-probe-7f3a9c/", outcome: "ok", status: 404, location: null }, ...over,
 });
 
 const goodStructure = (over: Partial<PageStructure> = {}): PageStructure => ({
@@ -103,7 +104,8 @@ describe("scoreAudit", () => {
     };
     assert.ok(cost("Googlebot") > cost("OAI-SearchBot"));
     assert.ok(cost("OAI-SearchBot") > cost("ChatGPT-User"));
-    assert.ok(cost("ChatGPT-User") > 0);
+    // ChatGPT-User is informational since v2.8: OpenAI says robots.txt may not apply to user-initiated fetches.
+    assert.equal(cost("ChatGPT-User"), 0);
   });
 
   it("sameAs is not applicable without an Organization entity (no double penalty), and leaves the denominator", () => {
@@ -193,6 +195,11 @@ describe("sitemap tests (GEO-203/204/205)", () => {
   it("a DECLARED sitemap that 404s fails; a network failure is inconclusive", () => {
     assert.equal(t({ sitemap: goodSitemap({ httpStatus: 404, kind: null, xmlValid: null, urlCount: 0, sample: [] }) }, "GEO-203-SITEMAP-VALID").state, "fail");
     assert.equal(t({ sitemap: goodSitemap({ httpStatus: 0, kind: null, xmlValid: null, urlCount: 0, sample: [] }) }, "GEO-203-SITEMAP-VALID").state, "inconclusive");
+  });
+  it("a sitemap index whose children all failed to fetch is inconclusive, not a fail", () => {
+    const r = t({ sitemap: goodSitemap({ kind: "index", urlCount: 0, childSitemaps: 3, childrenRead: 0, childrenFailed: 3, sample: [] }) }, "GEO-203-SITEMAP-VALID");
+    assert.equal(r.state, "inconclusive");
+    assert.equal(r.credit, null);
   });
   it("malformed XML fails with the first problem as evidence", () => {
     const r = t({ sitemap: goodSitemap({ xmlValid: false, xmlErrors: ["Unescaped '&' in text (use &amp;)"] }) }, "GEO-203-SITEMAP-VALID");
@@ -463,5 +470,473 @@ describe("ZGI 2.7 informational tests", () => {
     assert.equal(run({ robotsStatus: 404, robotsBytes: null }, id).state, "not_applicable");
     assert.equal(run({ robotsStatus: 503, robotsBytes: null }, id).state, "not_tested");
     assert.equal(run({}, id).state, "not_tested");
+  });
+});
+
+describe("ZGI 2.7 hreflang test", () => {
+  const run = (structure: ReturnType<typeof goodStructure> | null) => scoreAudit({ ...perfect(), structure }).tests.find((x) => x.id === "GEO-607-HREFLANG")!;
+  const ok = { count: 2, invalid: [], reservedRegion: [], selfReference: true, xDefault: true, conflicts: [] };
+
+  it("is not applicable without annotations, not tested without HTML, and never changes the score", () => {
+    assert.equal(run(goodStructure({ hreflang: null })).state, "not_applicable");
+    assert.equal(run(null).state, "not_tested");
+    const def = TEST_CATALOG.find((t) => t.id === "GEO-607-HREFLANG")!;
+    assert.equal(def.weight, 0);
+    assert.equal(scoreAudit({ ...perfect(), structure: goodStructure({ hreflang: { ...ok, invalid: ["english"], selfReference: false } }) }).score, scoreAudit(perfect()).score);
+  });
+
+  it("passes a clean set and explains each kind of problem", () => {
+    assert.equal(run(goodStructure({ hreflang: ok })).state, "pass");
+    const bad = run(goodStructure({ hreflang: { ...ok, invalid: ["english"], reservedRegion: ["en-UK"], selfReference: false, conflicts: ["de"] } }));
+    assert.equal(bad.state, "fail");
+    for (const word of ["malformed", "Google ignores", "does not list itself", "different URLs"]) assert.match(bad.evidence, new RegExp(word));
+  });
+});
+
+describe("ZGI 2.7 404-handling test (GEO-510)", () => {
+  const id = "GEO-510-404-HANDLING";
+  const probe = (status: number | null, outcome: "ok" | "blocked" | "timeout" | "error" = "ok", location: string | null = null) =>
+    scoreAudit({ ...perfect(), http: goodHttp({ notFoundProbe: { url: "https://x.test/p/", outcome, status, location } }) }).tests.find((x) => x.id === id)!;
+
+  it("passes 404 and 410, fails a soft 404 (200) and a redirect", () => {
+    assert.equal(probe(404).state, "pass");
+    assert.equal(probe(410).state, "pass");
+    assert.equal(probe(200).state, "fail");
+    assert.match(probe(200).evidence, /soft 404/);
+    const r = probe(302, "ok", "https://x.test/");
+    assert.equal(r.state, "fail");
+    assert.match(r.evidence, /redirected to https:\/\/x\.test\//);
+  });
+
+  it("a redirect to the probed address itself (slash, cookie) is inconclusive, not a soft 404", () => {
+    assert.equal(probe(301, "ok", "https://x.test/p").state, "inconclusive");
+    assert.equal(probe(301, "ok", "/p/?a=1").state, "inconclusive");
+    assert.match(probe(301, "ok", "https://x.test/p").evidence, /same address/);
+    assert.equal(probe(301, "ok", "https://x.test/other").state, "fail");
+  });
+
+  it("treats firewall-type answers as inconclusive and a failed probe or missing analysis as not tested", () => {
+    for (const s of [401, 403, 429, 500, 503, 400]) assert.equal(probe(s).state, "inconclusive");
+    assert.equal(probe(null, "timeout").state, "not_tested");
+    assert.equal(probe(null, "blocked").state, "not_tested");
+    assert.equal(scoreAudit({ ...perfect(), http: null }).tests.find((x) => x.id === id)!.state, "not_tested");
+    assert.equal(scoreAudit({ ...perfect(), http: goodHttp({ notFoundProbe: null }) }).tests.find((x) => x.id === id)!.state, "not_tested");
+  });
+
+  it("is informational and never changes the score", () => {
+    const def = TEST_CATALOG.find((t) => t.id === id)!;
+    assert.equal(def.weight, 0);
+    assert.equal(def.severity, "Informational");
+    assert.equal(probe(200).credit ?? 0, 0);
+    assert.equal(scoreAudit({ ...perfect(), http: goodHttp({ notFoundProbe: { url: "u", outcome: "ok", status: 200, location: null } }) }).score, scoreAudit({ ...perfect(), http: goodHttp() }).score);
+  });
+});
+
+describe("ZGI 2.8 informational tests (GEO-511, 512, 513, 608, 808)", () => {
+  const run = (over: Partial<Observations>, id: string) => scoreAudit({ ...perfect(), ...over }).tests.find((x) => x.id === id)!;
+  const page = (url: string, title: string | null, over: Record<string, unknown> = {}) => ({ url, pageType: "other", status: 200, location: null, isHtml: true, canonical: null, noindex: false, title, readableChars: 100, linkedFrom: null, referrers: 0, ...over });
+
+  it("all five are informational and never move the score", () => {
+    for (const id of ["GEO-511-ROBOTS-AVAILABLE", "GEO-512-ROBOTS-CRAWL-DELAY", "GEO-513-SITEMAP-ABSOLUTE", "GEO-608-VIEWPORT", "GEO-808-DUPLICATE-TITLES"]) {
+      const d = TEST_CATALOG.find((x) => x.id === id)!;
+      assert.equal(d.weight, 0);
+      assert.equal(d.severity, "Informational");
+    }
+    assert.equal(scoreAudit({ ...perfect(), robotsStatus: 503, robotsText: "Crawl-delay: 10\nSitemap: /s.xml" }).score, scoreAudit(perfect()).score);
+  });
+
+  it("GEO-511 fails on 5xx only", () => {
+    const id = "GEO-511-ROBOTS-AVAILABLE";
+    assert.equal(run({ robotsStatus: 503 }, id).state, "fail");
+    assert.equal(run({ robotsStatus: 200 }, id).state, "pass");
+    assert.equal(run({ robotsStatus: 404 }, id).state, "pass");
+    assert.equal(run({ robotsStatus: null }, id).state, "not_tested");
+  });
+
+  it("GEO-512 counts Crawl-delay lines in any group and ignores no-file cases", () => {
+    const id = "GEO-512-ROBOTS-CRAWL-DELAY";
+    assert.equal(run({ robotsStatus: 200, robotsText: "User-agent: *\nCrawl-delay: 10\n" }, id).state, "fail");
+    assert.equal(run({ robotsStatus: 200, robotsText: "User-agent: *\nDisallow:\n# crawl-delay is not used\n" }, id).state, "pass");
+    assert.equal(run({ robotsStatus: 404, robotsText: null }, id).state, "not_applicable");
+    assert.equal(run({ robotsStatus: null, robotsText: null }, id).state, "not_tested");
+  });
+
+  it("GEO-513 flags relative Sitemap lines", () => {
+    const id = "GEO-513-SITEMAP-ABSOLUTE";
+    assert.equal(run({ robotsStatus: 200, robotsText: "Sitemap: https://a.test/s.xml\n" }, id).state, "pass");
+    assert.equal(run({ robotsStatus: 200, robotsText: "Sitemap: https://a.test/s.xml\nSitemap: /s2.xml\n" }, id).state, "fail");
+    assert.equal(run({ robotsStatus: 200, robotsText: "User-agent: *\n" }, id).state, "not_applicable");
+  });
+
+  it("GEO-608 reads the viewport from the structure", () => {
+    const id = "GEO-608-VIEWPORT";
+    assert.equal(run({ structure: goodStructure({ viewport: "width=device-width, initial-scale=1" }) }, id).state, "pass");
+    assert.equal(run({ structure: goodStructure({ viewport: null }) }, id).state, "fail");
+    assert.equal(run({ structure: null }, id).state, "not_tested");
+  });
+
+  it("GEO-808 finds repeated titles among crawled HTML pages, ignoring case and spacing", () => {
+    const id = "GEO-808-DUPLICATE-TITLES";
+    const crawl = (pages: ReturnType<typeof page>[]) => ({ startUrl: "https://a.test/", pages, fetched: pages.length, limit: 24, truncated: false, discovered: pages.length, discoveredKeys: [], discoveredUrls: pages.map((p) => p.url), testedAt: "2026-01-01T00:00:00.000Z" }) as never;
+    assert.equal(run({ crawl: crawl([page("https://a.test/", "Acme"), page("https://a.test/x", "About Acme")]) }, id).state, "pass");
+    const dup = run({ crawl: crawl([page("https://a.test/", "Acme  Widgets"), page("https://a.test/x", "acme widgets"), page("https://a.test/y", "Other")]) }, id);
+    assert.equal(dup.state, "fail");
+    assert.match(dup.evidence, /on 2 pages/);
+    assert.equal(run({ crawl: crawl([page("https://a.test/", "Acme"), page("https://a.test/x", null)]) }, id).state, "not_applicable");
+    assert.equal(run({ crawl: crawl([page("https://a.test/", "Acme", { status: 404 }), page("https://a.test/x", "Acme", { status: 404 })]) }, id).state, "not_applicable");
+    assert.equal(run({ crawl: null }, id).state, "not_tested");
+  });
+});
+
+describe("ZGI 3.0 accessibility tests (informational)", () => {
+  const AX = ["GEO-901-AX-BUTTON-NAMES", "GEO-902-AX-LINK-NAMES", "GEO-903-AX-FORM-LABELS", "GEO-904-AX-GENERIC-NAMES", "GEO-905-AX-MAIN-LANDMARK", "GEO-906-AX-HEADING-LEVELS", "GEO-907-AX-DUPLICATE-NAMES", "GEO-908-AX-DIALOGS", "GEO-910-ARIA-HIDDEN-FOCUSABLE", "GEO-911-ARIA-BROKEN-REFS", "GEO-912-ARIA-INVALID-ROLES", "GEO-913-ARIA-CLICK-NO-ROLE"];
+  const tree = (over: Record<string, unknown> = {}) => ({
+    nodes: 10, truncated: false, buttons: { total: 2, unnamed: 0 }, links: { total: 3, unnamed: 0 }, fields: { total: 1, unnamed: 0 },
+    genericNames: { count: 0, examples: [] }, genericLinks: 0, main: 1, landmarks: { navigation: 1, banner: 1, contentinfo: 1 },
+    headings: { total: 3, unnamed: 0, skips: 0 }, duplicateLinkNames: { count: 0, examples: [] }, dialogs: { total: 0, unnamed: 0 }, ...over,
+  });
+  const none = { count: 0, examples: [] as string[] };
+  const markup = (over: Record<string, unknown> = {}) => ({ ariaHiddenFocusable: none, brokenAriaRefs: none, invalidRoles: none, clickWithoutRole: none, ...over });
+  const run = (accessibility: Observations["accessibility"], id: string) => scoreAudit({ ...perfect(), accessibility }).tests.find((x) => x.id === id)!;
+
+  it("all twelve exist, are informational and never move the score", () => {
+    for (const id of AX) { const d = TEST_CATALOG.find((x) => x.id === id)!; assert.equal(d.weight, 0); assert.equal(d.severity, "Informational"); }
+    const bad = { tree: tree({ buttons: { total: 2, unnamed: 2 }, main: 0 }), markup: markup({ invalidRoles: { count: 1, examples: ["<div role=\"x\">"] } }) };
+    assert.equal(scoreAudit({ ...perfect(), accessibility: bad as never }).score, scoreAudit(perfect()).score);
+  });
+  it("without the tree or HTML every test is not_tested", () => {
+    for (const id of AX) assert.equal(run(null, id).state, "not_tested", id);
+    assert.equal(run({ tree: null, markup: markup() } as never, "GEO-901-AX-BUTTON-NAMES").state, "not_tested");
+    assert.equal(run({ tree: null, markup: markup() } as never, "GEO-911-ARIA-BROKEN-REFS").state, "pass");
+  });
+  it("a clean page passes (or is not applicable where there is nothing to test)", () => {
+    for (const id of AX) assert.ok(["pass", "not_applicable"].includes(run({ tree: tree(), markup: markup() } as never, id).state), id);
+  });
+  it("names: unnamed buttons, links and fields fail with counts", () => {
+    const r = run({ tree: tree({ buttons: { total: 4, unnamed: 1 } }), markup: markup() } as never, "GEO-901-AX-BUTTON-NAMES");
+    assert.equal(r.state, "fail");
+    assert.match(r.evidence, /1 of 4 buttons/);
+    assert.equal(run({ tree: tree({ links: { total: 0, unnamed: 0 } }), markup: markup() } as never, "GEO-902-AX-LINK-NAMES").state, "not_applicable");
+  });
+  it("main landmark: zero or two fail, one passes", () => {
+    assert.equal(run({ tree: tree({ main: 0 }), markup: markup() } as never, "GEO-905-AX-MAIN-LANDMARK").state, "fail");
+    assert.equal(run({ tree: tree({ main: 2 }), markup: markup() } as never, "GEO-905-AX-MAIN-LANDMARK").state, "fail");
+    assert.equal(run({ tree: tree(), markup: markup() } as never, "GEO-905-AX-MAIN-LANDMARK").state, "pass");
+  });
+  it("markup tests fail with examples", () => {
+    const r = run({ tree: null, markup: markup({ brokenAriaRefs: { count: 1, examples: ["<div> aria-labelledby=\"x\""] } }) } as never, "GEO-911-ARIA-BROKEN-REFS");
+    assert.equal(r.state, "fail");
+    assert.match(r.evidence, /aria-labelledby="x"/);
+  });
+});
+
+describe("ZGI 3.1: more crawlers and sitemap lastmod plausibility (informational)", () => {
+  const NEW = ["GEO-115-META-WEBINDEXER", "GEO-116-META-EXTERNALAGENT", "GEO-117-META-EXTERNALFETCHER", "GEO-118-AMZN-SEARCHBOT", "GEO-119-AMZN-USER", "GEO-120-AMAZONBOT", "GEO-121-CCBOT", "GEO-111-APPLEBOT", "GEO-112-APPLEBOT-EXTENDED", "GEO-113-DUCKASSISTBOT", "GEO-114-PERPLEXITY-USER", "GEO-206-SITEMAP-LASTMOD-PLAUSIBLE"];
+  it("all twelve exist, are informational and never move the score", () => {
+    for (const id of NEW) { const d = TEST_CATALOG.find((x) => x.id === id)!; assert.ok(d, id); assert.equal(d.weight, 0); assert.equal(d.severity, "Informational"); }
+  });
+  it("every new crawler token is in the crawler registry", () => {
+    for (const tok of ["Applebot", "Applebot-Extended", "DuckAssistBot", "Perplexity-User", "Meta-WebIndexer", "Meta-ExternalAgent", "Meta-ExternalFetcher", "Amzn-SearchBot", "Amzn-User", "Amazonbot", "CCBot"]) assert.ok(crawlerByToken(tok), tok);
+    assert.equal(crawlerByToken("Applebot-Extended")!.kind, "control_token");
+    assert.equal(crawlerByToken("Perplexity-User")!.robotsBehavior, "may_ignore_user_initiated");
+  });
+  const lm = (over: Record<string, unknown>) => scoreAudit({ ...perfect(), sitemap: goodSitemap(over as never) }).tests.find((x) => x.id === "GEO-206-SITEMAP-LASTMOD-PLAUSIBLE")!;
+  it("passes when dates are valid, spread out and not in the future", () => {
+    assert.equal(lm({ lastmodTotal: 20, lastmodInvalid: 0, lastmodValid: 20, lastmodFuture: 0, lastmodDistinctDays: 7 }).state, "pass");
+  });
+  it("fails on future dates", () => {
+    const r = lm({ lastmodTotal: 20, lastmodInvalid: 0, lastmodValid: 20, lastmodFuture: 3, lastmodDistinctDays: 7 });
+    assert.equal(r.state, "fail");
+    assert.match(r.evidence, /3 lastmod value\(s\) are in the future/);
+  });
+  it("fails when every URL carries one date, but only from 5 values", () => {
+    assert.equal(lm({ lastmodTotal: 50, lastmodInvalid: 0, lastmodValid: 50, lastmodFuture: 0, lastmodDistinctDays: 1 }).state, "fail");
+    assert.equal(lm({ lastmodTotal: 3, lastmodInvalid: 0, lastmodValid: 3, lastmodFuture: 0, lastmodDistinctDays: 1 }).state, "pass");
+  });
+  it("is not applicable without lastmod values", () => {
+    assert.equal(lm({ lastmodTotal: 0, lastmodInvalid: 0, lastmodValid: 0 }).state, "not_applicable");
+  });
+});
+
+describe("GEO-708 uses the accessibility tree when there is one", () => {
+  const id = "GEO-708-LINK-TEXT";
+  const structure = { links: { total: 190, internal: 157, external: 33, genericText: 4, emptyText: 30 } };
+  const run = (accessibility: Observations["accessibility"]) => scoreAudit({ ...perfect(), structure: { ...perfect().structure!, ...structure } as never, accessibility }).tests.find((x) => x.id === id)!;
+  const tree = (links: { total: number; unnamed: number }, genericLinks = 0) => ({ tree: {
+    nodes: 1, truncated: false, buttons: { total: 0, unnamed: 0 }, links, fields: { total: 0, unnamed: 0 }, genericNames: { count: 0, examples: [] }, genericLinks, main: 1,
+    landmarks: { navigation: 0, banner: 0, contentinfo: 0 }, headings: { total: 0, unnamed: 0, skips: 0 }, duplicateLinkNames: { count: 0, examples: [] }, dialogs: { total: 0, unnamed: 0 } }, markup: null }) as never;
+  it("names from the tree win over empty HTML text", () => {
+    const r = run(tree({ total: 167, unnamed: 0 }));
+    assert.equal(r.state, "pass");
+    assert.match(r.evidence, /167 links in the browser's accessibility tree/);
+  });
+  it("fails on unnamed or generic links in the tree", () => {
+    const r = run(tree({ total: 10, unnamed: 2 }, 1));
+    assert.equal(r.state, "fail");
+    assert.match(r.evidence, /1 with a generic name, 2 with no name/);
+  });
+  it("without the tree it reads the HTML as before", () => {
+    const r = run(null);
+    assert.equal(r.state, "fail");
+    assert.match(r.evidence, /4 with generic text, 30 with no text/);
+  });
+});
+
+describe("ZGI 3.3: llms.txt link health and Markdown negotiation (informational, emerging)", () => {
+  const run = (o: Partial<Observations>, id: string) => scoreAudit({ ...perfect(), ...o }).tests.find((x) => x.id === id)!;
+  const sr = (status: "ok" | "broken" | "unclear" | "redirected", p: string) => ({ url: `https://example.com${p}`, status, httpStatus: status === "ok" ? 200 : null, location: null, testedAt: "2026-11-28T00:00:00Z" });
+  const llms = (sample: ReturnType<typeof sr>[], linkCount = sample.length) => ({ linkCount, onHostCount: sample.length, offHostCount: 0, sample, testedAt: "2026-11-28T00:00:00Z" });
+  it("both are emerging, informational and weight 0", () => {
+    for (const id of ["GEO-207-LLMS-LINKS", "GEO-208-MARKDOWN-NEGOTIATION"]) {
+      const d = TEST_CATALOG.find((x) => x.id === id)!;
+      assert.ok(d); assert.equal(d.weight, 0); assert.equal(d.severity, "Informational"); assert.equal(d.emerging, true);
+    }
+  });
+  it("links: pass, fail on 404, inconclusive when nothing confirmed, not applicable without a file", () => {
+    assert.equal(run({ llms: llms([sr("ok", "/a"), sr("redirected", "/b")]) }, "GEO-207-LLMS-LINKS").state, "pass");
+    const f = run({ llms: llms([sr("ok", "/a"), sr("broken", "/gone")]) }, "GEO-207-LLMS-LINKS");
+    assert.equal(f.state, "fail"); assert.match(f.evidence, /\/gone/);
+    assert.equal(run({ llms: llms([sr("unclear", "/a")]) }, "GEO-207-LLMS-LINKS").state, "inconclusive");
+    assert.equal(run({ llmsStatus: 404, llms: null }, "GEO-207-LLMS-LINKS").state, "not_applicable");
+    assert.equal(run({ llms: llms([], 3) }, "GEO-207-LLMS-LINKS").state, "not_applicable");
+    assert.equal(run({ llms: null }, "GEO-207-LLMS-LINKS").state, "not_tested");
+  });
+  const md = (o: object) => ({ httpStatus: 200, contentType: "text/markdown", markdown: true, varyAccept: true, testedAt: "x", ...o });
+  it("markdown: pass, fail on html, fail without Vary, inconclusive on non-200, not tested when null", () => {
+    assert.equal(run({ mdNeg: md({}) }, "GEO-208-MARKDOWN-NEGOTIATION").state, "pass");
+    assert.equal(run({ mdNeg: md({ markdown: false, contentType: "text/html", varyAccept: null }) }, "GEO-208-MARKDOWN-NEGOTIATION").state, "fail");
+    assert.equal(run({ mdNeg: md({ varyAccept: false }) }, "GEO-208-MARKDOWN-NEGOTIATION").state, "fail");
+    assert.equal(run({ mdNeg: md({ httpStatus: 403, markdown: false, varyAccept: null }) }, "GEO-208-MARKDOWN-NEGOTIATION").state, "inconclusive");
+    assert.equal(run({ mdNeg: null }, "GEO-208-MARKDOWN-NEGOTIATION").state, "not_tested");
+  });
+  it("adding them does not change the score", () => {
+    const base = scoreAudit(perfect()).score;
+    assert.equal(scoreAudit({ ...perfect(), llms: llms([sr("broken", "/x")]), mdNeg: md({ markdown: false, varyAccept: null }) }).score, base);
+  });
+});
+
+describe("ZGI 3.4: firewall block-page guard and 404 probe redirect hops", () => {
+  const blocked = (status: number) => scoreAudit({ ...perfect(), hasOrganization: false, statFigures: 0, http: goodHttp({ finalStatus: status, finalUrl: "https://x.test/" }) });
+  it("a 403 on the page makes body tests inconclusive and leaves them out of the score", () => {
+    const r = blocked(403);
+    for (const id of ["GEO-301-ORG-SCHEMA", "GEO-401-STAT-DENSITY", "GEO-704-H1", "GEO-702-TITLE", "GEO-604-CANONICAL", "GEO-901-AX-BUTTON-NAMES"]) {
+      const x = r.tests.find((t) => t.id === id)!;
+      assert.equal(x.state, "inconclusive", id);
+      assert.equal(x.maxPoints, 0, id);
+      assert.match(x.evidence, /block page/);
+    }
+    // site-level tests keep their result
+    const ok = blocked(200);
+    for (const id of ["GEO-511-ROBOTS-AVAILABLE", "GEO-202-SITEMAP-DIRECTIVE", "GEO-203-SITEMAP-VALID"]) assert.equal(r.tests.find((t) => t.id === id)!.state, ok.tests.find((t) => t.id === id)!.state, id);
+    assert.equal(r.tests.find((t) => t.id === "GEO-505-PAGE-RESPONSE")!.state, "inconclusive");
+  });
+  it("the same observations on a 200 page still fail the entity test (no guard)", () => {
+    assert.equal(blocked(200).tests.find((t) => t.id === "GEO-301-ORG-SCHEMA")!.state, "fail");
+  });
+  it("429 and 401 are guarded too; 404 and 500 are not", () => {
+    assert.equal(blocked(429).tests.find((t) => t.id === "GEO-301-ORG-SCHEMA")!.state, "inconclusive");
+    assert.equal(blocked(401).tests.find((t) => t.id === "GEO-301-ORG-SCHEMA")!.state, "inconclusive");
+    assert.equal(blocked(500).tests.find((t) => t.id === "GEO-301-ORG-SCHEMA")!.state, "fail");
+  });
+  const nf = (status: number, finalStatus: number | null) =>
+    scoreAudit({ ...perfect(), http: goodHttp({ notFoundProbe: { url: "https://x.test/p", outcome: "ok", status, location: "https://x.test/p/", followed: { finalStatus, finalUrl: "https://x.test/p/", hops: 1 } } }) }).tests.find((x) => x.id === "GEO-510-404-HANDLING")!;
+  it("GEO-510 follows the redirect: 301 then 404 passes, 301 then 200 is a soft 404, unresolved stays inconclusive", () => {
+    assert.equal(nf(301, 404).state, "pass");
+    assert.equal(nf(301, 200).state, "fail");
+    assert.equal(nf(301, null).state, "inconclusive");
+    assert.equal(nf(301, 403).state, "inconclusive");
+  });
+});
+
+describe("ZGI 3.5: more crawlers, Content-Signal/Usage, API catalog, main-content share, graph references (informational)", () => {
+  const run = (o: Partial<Observations>, id: string) => scoreAudit({ ...perfect(), ...o }).tests.find((x) => x.id === id)!;
+  const NEW = ["GEO-122-GOOGLEOTHER", "GEO-123-GOOGLE-CLOUDVERTEXBOT", "GEO-124-STOREBOT-GOOGLE", "GEO-125-GOOGLEBOT-IMAGE", "GEO-126-GOOGLEBOT-VIDEO", "GEO-127-YANDEXBOT", "GEO-209-CONTENT-SIGNAL", "GEO-210-CONTENT-USAGE", "GEO-211-API-CATALOG", "GEO-714-MAIN-CONTENT-SHARE", "GEO-310-JSONLD-GRAPH-REFS"];
+  it("all eleven exist, are informational with weight 0, and the catalog had 111 tests at 3.5/3.6 (120 from 3.7)", () => {
+    for (const id of NEW) { const d = TEST_CATALOG.find((x) => x.id === id)!; assert.ok(d, id); assert.equal(d.weight, 0, id); assert.equal(d.severity, "Informational", id); }
+    assert.ok(TEST_CATALOG.length >= 111);
+  });
+  it("every new crawler token is in the registry", () => {
+    for (const tok of ["GoogleOther", "Google-CloudVertexBot", "Storebot-Google", "Googlebot-Image", "Googlebot-Video", "YandexBot"]) assert.ok(crawlerByToken(tok), tok);
+  });
+  it("adding them does not change the score", () => {
+    const base = scoreAudit(perfect()).score;
+    assert.equal(scoreAudit({ ...perfect(), robotsText: "User-agent: *\nDisallow: /", apiCatalog: { httpStatus: 404, contentType: null, linkset: false, testedAt: "x" } }).tests.find((t) => t.id === "GEO-211-API-CATALOG")!.state, "fail");
+    assert.equal(scoreAudit(perfect()).score, base);
+  });
+  it("Content-Signal: pass on a valid line, fail when absent or malformed, not applicable without robots.txt", () => {
+    assert.equal(run({ robotsText: "User-agent: *\nContent-Signal: search=yes, ai-train=no\nAllow: /" }, "GEO-209-CONTENT-SIGNAL").state, "pass");
+    assert.equal(run({ robotsText: "User-agent: *\nAllow: /" }, "GEO-209-CONTENT-SIGNAL").state, "fail");
+    assert.equal(run({ robotsText: "Content-Signal: ai-train=maybe" }, "GEO-209-CONTENT-SIGNAL").state, "fail");
+    assert.equal(run({ robotsText: null }, "GEO-209-CONTENT-SIGNAL").state, "not_applicable");
+  });
+  it("Content-Usage: pass on a line, fail when absent", () => {
+    assert.equal(run({ robotsText: "User-agent: *\nContent-Usage: train-ai=n" }, "GEO-210-CONTENT-USAGE").state, "pass");
+    assert.equal(run({ robotsText: "User-agent: *\nAllow: /" }, "GEO-210-CONTENT-USAGE").state, "fail");
+  });
+  const ac = (httpStatus: number, contentType: string | null, linkset: boolean) => ({ apiCatalog: { httpStatus, contentType, linkset, testedAt: "x" } });
+  it("API catalog: pass linkset, fail 404 or wrong type, inconclusive 403, not tested when null", () => {
+    assert.equal(run(ac(200, "application/linkset+json", true), "GEO-211-API-CATALOG").state, "pass");
+    assert.equal(run(ac(404, null, false), "GEO-211-API-CATALOG").state, "fail");
+    assert.equal(run(ac(200, "text/html", false), "GEO-211-API-CATALOG").state, "fail");
+    assert.equal(run(ac(403, null, false), "GEO-211-API-CATALOG").state, "inconclusive");
+    assert.equal(run({ apiCatalog: null }, "GEO-211-API-CATALOG").state, "not_tested");
+  });
+  it("Main-content share: pass, fail, not applicable without main/article or with too little text", () => {
+    const st = (c: { mainWords: number; boilerplateWords: number; usedTag: "main" | "article" | null }) => ({ structure: goodStructure({ contentShare: c }) });
+    assert.equal(run(st({ mainWords: 300, boilerplateWords: 80, usedTag: "main" }), "GEO-714-MAIN-CONTENT-SHARE").state, "pass");
+    const f = run(st({ mainWords: 40, boilerplateWords: 400, usedTag: "main" }), "GEO-714-MAIN-CONTENT-SHARE");
+    assert.equal(f.state, "fail"); assert.match(f.evidence, /40 words/);
+    assert.equal(run(st({ mainWords: 0, boilerplateWords: 0, usedTag: null }), "GEO-714-MAIN-CONTENT-SHARE").state, "not_applicable");
+    assert.equal(run(st({ mainWords: 10, boilerplateWords: 10, usedTag: "main" }), "GEO-714-MAIN-CONTENT-SHARE").state, "not_applicable");
+  });
+  it("Graph references: pass, fail with the id named, not applicable without references", () => {
+    const g = (graph: { references: number; unresolved: string[] }) => ({ schema: goodSchema({ graph }) });
+    assert.equal(run(g({ references: 2, unresolved: [] }), "GEO-310-JSONLD-GRAPH-REFS").state, "pass");
+    const f = run(g({ references: 2, unresolved: ["https://x.test"] }), "GEO-310-JSONLD-GRAPH-REFS");
+    assert.equal(f.state, "fail"); assert.match(f.evidence, /https:\/\/x\.test/);
+    assert.equal(run(g({ references: 0, unresolved: [] }), "GEO-310-JSONLD-GRAPH-REFS").state, "not_applicable");
+  });
+  it("a refused page (403) makes the new body tests inconclusive too", () => {
+    const r = scoreAudit({ ...perfect(), http: goodHttp({ finalStatus: 403 }) });
+    for (const id of ["GEO-714-MAIN-CONTENT-SHARE", "GEO-310-JSONLD-GRAPH-REFS"]) assert.equal(r.tests.find((t) => t.id === id)!.state, "inconclusive", id);
+  });
+});
+
+describe("ZGI 3.6: four user-triggered Google fetchers, charset, data-nosnippet, html lang, article dates (informational)", () => {
+  const run = (o: Partial<Observations>, id: string) => scoreAudit({ ...perfect(), ...o }).tests.find((x) => x.id === id)!;
+  const st = (markup: object, lang: string | null = "en") => ({ structure: goodStructure({ lang, markup: { charset: { count: 1, value: "utf-8", withinFirst1024Bytes: true }, dataNosnippet: { total: 0, invalid: [] }, ...markup } }) });
+  it("all eight exist, informational, weight 0", () => {
+    for (const id of ["GEO-128-GOOGLE-AGENT", "GEO-129-GOOGLE-GEMINI-NOTEBOOK", "GEO-130-GOOGLE-PINPOINT", "GEO-131-GOOGLE-READ-ALOUD", "GEO-609-CHARSET", "GEO-610-DATA-NOSNIPPET", "GEO-611-HTML-LANG", "GEO-311-ARTICLE-DATES"]) {
+      const d = TEST_CATALOG.find((x) => x.id.startsWith(id.slice(0, 7)) && (x.id === id || x.id.startsWith(id.slice(0, 7))))!;
+      assert.ok(d, id); assert.equal(d.weight, 0, id); assert.equal(d.severity, "Informational", id);
+    }
+    assert.ok(TEST_CATALOG.length >= 111);
+    for (const tok of ["Google-Agent", "Google-GeminiNotebook", "Google-Pinpoint", "Google-Read-Aloud"]) assert.equal(crawlerByToken(tok)!.robotsBehavior, "may_ignore_user_initiated", tok);
+  });
+  it("html lang: pass, fail when missing or malformed", () => {
+    assert.equal(run(st({}, "en-GB"), "GEO-611-HTML-LANG").state, "pass");
+    assert.equal(run(st({}, null), "GEO-611-HTML-LANG").state, "fail");
+    assert.equal(run(st({}, "english!"), "GEO-611-HTML-LANG").state, "fail");
+  });
+  it("charset: header or meta passes; late meta, none, mismatch fail; non-UTF-8 warns", () => {
+    const h = (contentType: string | null) => goodHttp({ contentType });
+    assert.equal(run({ ...st({}), http: h("text/html") }, "GEO-609-CHARSET").state, "pass");
+    assert.equal(run({ ...st({ charset: { count: 0, value: null, withinFirst1024Bytes: null } }), http: h("text/html; charset=UTF-8") }, "GEO-609-CHARSET").state, "pass");
+    assert.equal(run({ ...st({ charset: { count: 0, value: null, withinFirst1024Bytes: null } }), http: h("text/html") }, "GEO-609-CHARSET").state, "fail");
+    assert.equal(run({ ...st({ charset: { count: 1, value: "utf-8", withinFirst1024Bytes: false } }), http: h("text/html") }, "GEO-609-CHARSET").state, "fail");
+    assert.equal(run({ ...st({}), http: h("text/html; charset=iso-8859-1") }, "GEO-609-CHARSET").state, "fail");
+    assert.equal(run({ ...st({ charset: { count: 1, value: "iso-8859-1", withinFirst1024Bytes: true } }), http: h("text/html") }, "GEO-609-CHARSET").state, "warn");
+  });
+  it("data-nosnippet: not applicable when unused, pass on valid tags, fail on others", () => {
+    assert.equal(run(st({}), "GEO-610-DATA-NOSNIPPET").state, "not_applicable");
+    assert.equal(run(st({ dataNosnippet: { total: 2, invalid: [] } }), "GEO-610-DATA-NOSNIPPET").state, "pass");
+    const f = run(st({ dataNosnippet: { total: 3, invalid: ["p"] } }), "GEO-610-DATA-NOSNIPPET");
+    assert.equal(f.state, "fail"); assert.match(f.evidence, /<p>/);
+  });
+  const art = (datePublished: string | null, dateModified: string | null = null) => ({ schema: goodSchema({ articles: [{ type: "Article", headline: "H", authors: [{ name: "A", url: null, sameAsCount: 0 }], datePublished, dateModified }] }) });
+  it("article dates: pass, fail on missing or non-ISO, warn on time without zone or earlier modified, NA without articles", () => {
+    assert.equal(run(art("2026-11-29"), "GEO-311-ARTICLE-DATES").state, "pass");
+    assert.equal(run(art("2026-11-29T10:00:00+05:00", "2026-11-30T09:00:00Z"), "GEO-311-ARTICLE-DATES").state, "pass");
+    assert.equal(run(art(null), "GEO-311-ARTICLE-DATES").state, "fail");
+    assert.equal(run(art("29 November 2026"), "GEO-311-ARTICLE-DATES").state, "fail");
+    assert.equal(run(art("2026-11-29T10:00:00"), "GEO-311-ARTICLE-DATES").state, "warn");
+    assert.equal(run(art("2026-11-29", "2026-11-01"), "GEO-311-ARTICLE-DATES").state, "warn");
+    assert.equal(run({ schema: goodSchema({ articles: [] }) }, "GEO-311-ARTICLE-DATES").state, "not_applicable");
+  });
+  it("a refused page (403) makes charset, data-nosnippet, lang and article dates inconclusive", () => {
+    const r = scoreAudit({ ...perfect(), http: goodHttp({ finalStatus: 403 }) });
+    for (const id of ["GEO-609-CHARSET", "GEO-610-DATA-NOSNIPPET", "GEO-611-HTML-LANG", "GEO-311-ARTICLE-DATES"]) assert.equal(r.tests.find((t) => t.id === id)!.state, "inconclusive", id);
+  });
+  it("none of them changes the score", () => {
+    const base = scoreAudit(perfect()).score;
+    assert.equal(scoreAudit({ ...perfect(), ...st({ dataNosnippet: { total: 1, invalid: ["p"] } }, null) }).score, base);
+  });
+});
+
+describe("ZGI 3.7: nine tests from official sources (informational)", () => {
+  const run = (o: Partial<Observations>, id: string) => scoreAudit({ ...perfect(), ...o }).tests.find((x) => x.id === id)!;
+  const meta = (metaRobots: string | null) => ({ structure: goodStructure({ metaRobots }) });
+  const mk = (over: object) => ({ structure: goodStructure({ markup: { charset: { count: 1, value: "utf-8", withinFirst1024Bytes: true }, dataNosnippet: { total: 0, invalid: [] }, ...over } }) });
+  const IDS = ["GEO-612-CANONICAL-ABSOLUTE", "GEO-613-ROBOTS-META-VALID", "GEO-614-UNAVAILABLE-AFTER", "GEO-615-ROBOTS-CONFLICT", "GEO-616-CRAWLABLE-LINKS", "GEO-617-OPEN-GRAPH", "GEO-618-TITLE-SINGLE", "GEO-312-WEBSITE-SCHEMA", "GEO-313-BREADCRUMB"];
+
+  it("all nine exist, informational, weight 0; the catalog has 120 tests", () => {
+    for (const id of IDS) {
+      const d = TEST_CATALOG.find((x) => x.id === id)!;
+      assert.ok(d, id); assert.equal(d.weight, 0, id); assert.equal(d.severity, "Informational", id);
+    }
+    assert.equal(TEST_CATALOG.length, 120);
+  });
+  it("canonical: full address passes, relative or // fails, none is not applicable", () => {
+    const c = (href: string | null) => ({ structure: goodStructure({ canonical: href === null ? null : { href, resolved: href, sameAsPage: true, sameHost: true } }) });
+    assert.equal(run(c("https://a.com/x"), "GEO-612-CANONICAL-ABSOLUTE").state, "pass");
+    assert.equal(run(c("/x"), "GEO-612-CANONICAL-ABSOLUTE").state, "fail");
+    assert.equal(run(c("//a.com/x"), "GEO-612-CANONICAL-ABSOLUTE").state, "fail");
+    assert.equal(run(c(null), "GEO-612-CANONICAL-ABSOLUTE").state, "not_applicable");
+  });
+  it("robots meta: documented passes, typo or bad value fails, ignored or unlisted warns, none is not applicable", () => {
+    const t = (v: string | null) => run(meta(v), "GEO-613-ROBOTS-META-VALID");
+    assert.equal(t("noindex, nofollow, max-snippet:-1, max-image-preview:large").state, "pass");
+    assert.equal(t("noindx").state, "fail");
+    assert.equal(t("max-image-preview:huge").state, "fail");
+    assert.equal(t("noarchive").state, "warn");
+    assert.equal(t("index, follow").state, "warn");
+    assert.equal(t(null).state, "not_applicable");
+  });
+  it("unavailable_after: a readable date passes, an unreadable one fails, absent is not applicable", () => {
+    const t = (v: string | null) => run(meta(v), "GEO-614-UNAVAILABLE-AFTER");
+    assert.equal(t("noindex, unavailable_after: 2027-01-01T15:00:00+00:00").state, "pass");
+    assert.equal(t("unavailable_after: Fri, 01 Jan 2027 15:00:00 GMT, nosnippet").state, "pass");
+    assert.equal(t("unavailable_after: soon").state, "fail");
+    assert.equal(t("noindex").state, "not_applicable");
+  });
+  it("meta vs X-Robots-Tag: same restrictions pass, different fail, one source only is not applicable", () => {
+    const t = (m: string | null, h: string | null) => run({ ...meta(m), http: goodHttp({ xRobotsTag: h }) }, "GEO-615-ROBOTS-CONFLICT");
+    assert.equal(t("noindex", "noindex").state, "pass");
+    assert.equal(t("none", "noindex, nofollow").state, "pass");
+    assert.equal(t("all", "noindex").state, "fail");
+    assert.equal(t("noindex", "googlebot: noindex, otherbot: nosnippet").state, "pass");
+    assert.equal(t("noindex", null).state, "not_applicable");
+    assert.equal(t(null, "noindex").state, "not_applicable");
+  });
+  it("links: real hrefs pass, script-only or javascript: fail, no anchors is not applicable", () => {
+    const a = (over: object) => mk({ anchors: { total: 5, scriptOnly: 0, javascriptHref: 0, samples: [], ...over } });
+    assert.equal(run(a({}), "GEO-616-CRAWLABLE-LINKS").state, "pass");
+    assert.equal(run(a({ scriptOnly: 2, samples: ["<a onclick=\"go()\">"] }), "GEO-616-CRAWLABLE-LINKS").state, "fail");
+    assert.equal(run(a({ javascriptHref: 1 }), "GEO-616-CRAWLABLE-LINKS").state, "fail");
+    assert.equal(run(a({ total: 0 }), "GEO-616-CRAWLABLE-LINKS").state, "not_applicable");
+  });
+  it("Open Graph: all four pass, missing fails and names what is missing", () => {
+    assert.equal(run(mk({ openGraph: ["title", "type", "image", "url", "description"] }), "GEO-617-OPEN-GRAPH").state, "pass");
+    const f = run(mk({ openGraph: ["title", "url"] }), "GEO-617-OPEN-GRAPH");
+    assert.equal(f.state, "fail"); assert.match(f.evidence, /og:type, og:image/);
+    assert.equal(run(mk({ openGraph: [] }), "GEO-617-OPEN-GRAPH").state, "fail");
+  });
+  it("title: one passes, several fail, none is not applicable", () => {
+    assert.equal(run(mk({ titleCount: 1 }), "GEO-618-TITLE-SINGLE").state, "pass");
+    assert.equal(run(mk({ titleCount: 2 }), "GEO-618-TITLE-SINGLE").state, "fail");
+    assert.equal(run(mk({ titleCount: 0 }), "GEO-618-TITLE-SINGLE").state, "not_applicable");
+  });
+  it("WebSite: complete passes on the home page, incomplete or missing fails, other pages are not applicable", () => {
+    const w = (url: string, websites: { name: string | null; url: string | null }[]) => ({ pageUrl: url, schema: goodSchema({ websites }) });
+    assert.equal(run(w("https://a.com/", [{ name: "A", url: "https://a.com/" }]), "GEO-312-WEBSITE-SCHEMA").state, "pass");
+    assert.equal(run(w("https://a.com/", [{ name: "A", url: null }]), "GEO-312-WEBSITE-SCHEMA").state, "fail");
+    assert.equal(run(w("https://a.com/", []), "GEO-312-WEBSITE-SCHEMA").state, "fail");
+    assert.equal(run(w("https://a.com/blog/x", []), "GEO-312-WEBSITE-SCHEMA").state, "not_applicable");
+    assert.equal(run({ pageUrl: null, schema: goodSchema({ websites: [] }) }, "GEO-312-WEBSITE-SCHEMA").state, "not_tested");
+  });
+  it("breadcrumbs: complete passes, short or incomplete fails, none is not applicable", () => {
+    const b = (items: { position: string | null; name: string | null; hasItem: boolean }[]) => ({ schema: goodSchema({ breadcrumbs: [{ items }] }) });
+    const full = [{ position: "1", name: "Home", hasItem: true }, { position: "2", name: "X", hasItem: false }];
+    assert.equal(run(b(full), "GEO-313-BREADCRUMB").state, "pass");
+    assert.equal(run(b([full[0]]), "GEO-313-BREADCRUMB").state, "fail");
+    assert.equal(run(b([{ position: "1", name: "Home", hasItem: false }, full[1]]), "GEO-313-BREADCRUMB").state, "fail");
+    assert.equal(run(b([{ position: null, name: "Home", hasItem: true }, full[1]]), "GEO-313-BREADCRUMB").state, "fail");
+    assert.equal(run({ schema: goodSchema({ breadcrumbs: [] }) }, "GEO-313-BREADCRUMB").state, "not_applicable");
+  });
+  it("a refused page (403) makes all nine inconclusive, and none of them changes the score", () => {
+    const r = scoreAudit({ ...perfect(), http: goodHttp({ finalStatus: 403 }) });
+    for (const id of IDS) assert.equal(r.tests.find((t) => t.id === id)!.state, "inconclusive", id);
+    const base = scoreAudit(perfect()).score;
+    assert.equal(scoreAudit({ ...perfect(), ...mk({ titleCount: 3, openGraph: [], anchors: { total: 2, scriptOnly: 2, javascriptHref: 0, samples: [] } }), ...meta("noindx") }).score, base);
   });
 });

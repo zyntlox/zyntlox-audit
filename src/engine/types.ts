@@ -105,11 +105,13 @@ export interface GeoAuditResult {
   findings?: Finding[];
   /** Page size and token estimate (informational, never scored). */
   pageWeight?: import("./pageWeight").PageWeight | null;
+  /** How browser agents see the page: accessibility-tree counts and ARIA markup facts (informational, never scored). */
+  accessibility?: import("./accessibilityAnalysis").AccessibilityAnalysis | null;
   /** Multi-page crawl results (page types, per-URL findings). Absent when the crawl was not run. */
   crawl?: import("./siteCrawl").CrawlReport | null;
   /** Weight of the HTML as the server sent it, when pageWeight is the rendered page. */
   servedPageWeight?: import("./pageWeight").PageWeight | null;
-  grade: "AI-Dominant" | "AI-Ready" | "At Risk" | "Invisible to AI";
+  grade: "Strong" | "Good" | "Needs work" | "Not accessible";
   summary: string;
   engines: EngineStatus[];
   checks: GeoCheck[];

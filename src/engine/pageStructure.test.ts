@@ -103,3 +103,55 @@ describe("empty H1", () => { it("an empty H1 does not count as a main heading", 
   assert.equal(none.emptyH1Count, 0);
 });
 });
+
+import { measureContentShare } from "./pageStructure";
+describe("measureContentShare (ZGI 3.5)", () => {
+  const w = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(" ");
+  it("counts main words against nav/header/footer/aside outside it", () => {
+    const html = `<html><body><header>${w(10)}</header><nav>${w(30)}</nav><main><p>${w(100)}</p></main><aside>${w(5)}</aside><footer>${w(20)}</footer></body></html>`;
+    assert.deepEqual(measureContentShare(html), { mainWords: 100, boilerplateWords: 65, usedTag: "main" });
+  });
+  it("falls back to article, and reports no region without either", () => {
+    assert.equal(measureContentShare(`<body><nav>${w(5)}</nav><article>${w(40)}</article></body>`).usedTag, "article");
+    assert.equal(measureContentShare(`<body><div>${w(40)}</div></body>`).usedTag, null);
+  });
+  it("does not count a nav that sits inside main as furniture", () => {
+    const r = measureContentShare(`<body><main><nav>${w(10)}</nav><p>${w(20)}</p></main></body>`);
+    assert.equal(r.mainWords, 30);
+    assert.equal(r.boilerplateWords, 0);
+  });
+});
+
+import { readMarkupDeclarations } from "./pageStructure";
+describe("readMarkupDeclarations (ZGI 3.6)", () => {
+  it("finds meta charset and measures its byte position", () => {
+    const early = readMarkupDeclarations(`<!doctype html><html><head><meta charset="utf-8"><title>x</title></head></html>`);
+    assert.deepEqual(early.charset, { count: 1, value: "utf-8", withinFirst1024Bytes: true });
+    const late = readMarkupDeclarations(`<html><head><!-- ${"x".repeat(1100)} --><meta charset="UTF-8"></head></html>`);
+    assert.equal(late.charset.withinFirst1024Bytes, false);
+    assert.equal(readMarkupDeclarations(`<html><head><title>x</title></head></html>`).charset.value, null);
+  });
+  it("reads the http-equiv form", () => {
+    assert.equal(readMarkupDeclarations(`<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">`).charset.value, "iso-8859-1");
+  });
+  it("counts data-nosnippet and lists unsupported tags", () => {
+    const r = readMarkupDeclarations(`<span data-nosnippet>a</span><div data-nosnippet="true">b</div><section data-nosnippet>c</section><p data-nosnippet>d</p><mytag data-nosnippet>e</mytag><div class="data-nosnippet-x">f</div>`);
+    assert.equal(r.dataNosnippet.total, 5);
+    assert.deepEqual(r.dataNosnippet.invalid.sort(), ["mytag", "p"]);
+  });
+});
+
+describe("readMarkupDeclarations (ZGI 3.7)", () => {
+  it("counts titles outside SVG, Open Graph tags with a value, and script-driven links", () => {
+    const m = readMarkupDeclarations('<html><head><title>A</title><meta property="og:title" content="X"><meta property="og:image" content=""><meta property="og:url" content=\'u\'></head><body><svg><title>icon</title></svg><a href="/a">a</a><a onclick="go()">b</a><a role="link">c</a><a href="javascript:x()">d</a><a id="top"></a><script>var s="<title>x</title><a onclick=1>";</script></body></html>');
+    assert.equal(m.titleCount, 1);
+    assert.deepEqual(m.openGraph, ["title", "url"]);
+    assert.equal(m.anchors?.total, 5);
+    assert.equal(m.anchors?.scriptOnly, 2);
+    assert.equal(m.anchors?.javascriptHref, 1);
+    assert.equal(m.anchors?.samples.length, 3);
+  });
+  it("does not mistake <abbr> or <article> for an anchor", () => {
+    assert.equal(readMarkupDeclarations("<abbr>x</abbr><article>y</article>").anchors?.total, 0);
+  });
+});

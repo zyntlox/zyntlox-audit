@@ -1,17 +1,23 @@
 import { connect } from "node:tls";
 import type { ForensicData } from "../engine/types";
+import { timeoutSignal } from "../engine/fetchTimeout";
+import { evaluateRobotsText } from "../engine/robotsParser";
 
 export const USER_AGENT = "zyntlox-audit/0.1 (+https://zyntlox.com)";
+/** The robots.txt product token our crawler answers to (used by --respect-robots). */
+export const ROBOTS_TOKEN = "ZyntloxAudit";
 const TIMEOUT_MS = 15000;
 
 export interface CollectDeps {
+  /** Obey robots.txt for ROBOTS_TOKEN: fetch it first and do not request a page it disallows. */
+  respectRobots?: boolean;
   fetchImpl?: typeof fetch;
   tlsProtocol?: (host: string, port: number) => Promise<string | null>;
 }
 
 export type Collected =
   | { ok: true; finalUrl: string; forensic: ForensicData; text: string; html: string; notes: string[] }
-  | { ok: false; error: string };
+  | { ok: false; error: string; blockedByRobots?: { rule: string | null; robotsStatus: number } };
 
 /** Negotiated TLS protocol as "TLS 1.3", or null if it could not be observed. */
 export function observeTls(host: string, port: number): Promise<string | null> {
@@ -67,7 +73,7 @@ async function get(fetchImpl: typeof fetch, url: string): Promise<{ status: numb
     const res = await fetchImpl(url, {
       redirect: "follow",
       headers: { "User-Agent": USER_AGENT, Accept: "text/html,text/plain,*/*" },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: timeoutSignal(TIMEOUT_MS),
     });
     const text = res.status === 200 ? await res.text() : null;
     return { status: res.status, text, finalUrl: res.url || url };
@@ -75,6 +81,19 @@ async function get(fetchImpl: typeof fetch, url: string): Promise<{ status: numb
     // status 0 = network error or timeout: the engine reports robots.txt as unreadable, never "allowed".
     return { status: 0, text: null, finalUrl: url };
   }
+}
+
+/**
+ * Whether ROBOTS_TOKEN may fetch `path`, per RFC 9309: a readable robots.txt is evaluated; a 4xx answer
+ * means no rules (allowed); a 5xx answer or an unreachable file means the site is treated as closed.
+ */
+export function robotsVerdict(status: number, text: string | null, path: string): { allowed: boolean; rule: string | null } {
+  if (status >= 200 && status < 300 && text !== null) {
+    const d = evaluateRobotsText(text, ROBOTS_TOKEN, path || "/");
+    return { allowed: d.allowed, rule: d.rule ? `${d.rule.type}: ${d.rule.pattern} (line ${d.rule.line})` : null };
+  }
+  if (status >= 400 && status < 500) return { allowed: true, rule: null };
+  return { allowed: false, rule: `robots.txt unavailable (HTTP ${status || "network error"})` };
 }
 
 export async function collect(inputUrl: string, deps: CollectDeps = {}): Promise<Collected> {
@@ -88,6 +107,13 @@ export async function collect(inputUrl: string, deps: CollectDeps = {}): Promise
     return { ok: false, error: `"${inputUrl}" is not a valid URL.` };
   }
 
+  if (deps.respectRobots) {
+    const r = await get(fetchImpl, `${url.origin}/robots.txt`);
+    const verdict = robotsVerdict(r.status, r.text, url.pathname + url.search);
+    if (!verdict.allowed) {
+      return { ok: false, error: `${url.host} disallows our crawler (${ROBOTS_TOKEN}) in robots.txt, so the page was not requested.`, blockedByRobots: { rule: verdict.rule, robotsStatus: r.status } };
+    }
+  }
   const page = await get(fetchImpl, url.href);
   if (page.status !== 200 || page.text === null) {
     return {

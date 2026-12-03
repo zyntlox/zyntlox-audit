@@ -60,6 +60,52 @@ export function explanationFor(def: TestDef): Explanation {
         return robots(def, "Anthropic documents Claude-SearchBot as the crawler that improves the quality of Claude's search results.", "A site that disallows it may be left out of Claude's search results.");
       case "ChatGPT-User":
         return robots(def, "ChatGPT-User fetches a page when a ChatGPT user or a custom GPT asks for it.", "OpenAI states robots.txt rules may not apply to these user-initiated requests, so this test shows the site's stated preference, not a guarantee.", " OpenAI says robots.txt may not apply to this fetcher.");
+      case "Applebot":
+        return robots(def, "Apple documents Applebot as its web crawler: its data powers search features in Apple products and may also help train Apple's generative AI models.", "A site that disallows Applebot is not crawled for Apple's search features. Apple documents Applebot-Extended as the separate control for AI training. " + "This check is informational and does not change the score.");
+      case "Applebot-Extended":
+        return {
+          ...robots(def, "Applebot-Extended is a robots.txt control token that tells Apple whether content Applebot has crawled may be used to train Apple's general-purpose foundation models.", "Apple states that Applebot-Extended does not crawl webpages and that pages which disallow it can still appear in search results, so disallowing it is an AI-training opt-out, not a visibility problem. This check is informational and does not change the score."),
+          title: { fail: "Applebot-Extended (training) is disallowed in robots.txt" },
+          limitations: "Applebot-Extended sends no requests of its own, so only the robots.txt rule can be tested.",
+        };
+      case "DuckAssistBot":
+        return robots(def, "DuckDuckGo documents DuckAssistBot as a crawler that fetches pages in real time for its AI-assisted answers, which cite their sources.", "DuckDuckGo says a site can opt out by disallowing DuckAssistBot, that the change takes effect after 72 hours, that it does not affect organic search rankings and that the data is not used to train AI models. This check is informational and does not change the score.");
+      case "Perplexity-User":
+        return robots(def, "Perplexity-User fetches a page when a Perplexity user asks a question that needs it.", "Perplexity states that, since a user requested the fetch, this fetcher generally ignores robots.txt rules, so this test shows the site's stated preference, not a guarantee. This check is informational and does not change the score.");
+      case "Google-Agent":
+        return robots(def, "Google documents Google-Agent as a user-triggered fetcher used by agents on Google infrastructure to browse the web and act on a user's request.", "Google says that, since a user requested the fetch, user-triggered fetchers generally ignore robots.txt rules, so this test shows the site's stated preference, not a guarantee. This check is informational and does not change the score.");
+      case "Google-GeminiNotebook":
+        return robots(def, "Google documents Google-GeminiNotebook as a user-triggered fetcher that requests individual URLs users add as sources for Gemini Notebook projects. It replaces the former token Google-NotebookLM.", "Google says that, since a user requested the fetch, user-triggered fetchers generally ignore robots.txt rules, so this test shows the site's stated preference, not a guarantee. This check is informational and does not change the score.");
+      case "Google-Pinpoint":
+        return robots(def, "Google documents Google-Pinpoint as a user-triggered fetcher that requests URLs Pinpoint users add to their document collections.", "Google says that, since a user requested the fetch, user-triggered fetchers generally ignore robots.txt rules, so this test shows the site's stated preference, not a guarantee. This check is informational and does not change the score.");
+      case "Google-Read-Aloud":
+        return robots(def, "Google documents Google-Read-Aloud as a user-triggered fetcher that fetches a page on a user's request and reads it aloud with text-to-speech.", "Google says that, since a user requested the fetch, user-triggered fetchers generally ignore robots.txt rules, so this test shows the site's stated preference, not a guarantee. This check is informational and does not change the score.");
+      case "Meta-WebIndexer":
+        return robots(def, "Meta documents Meta-WebIndexer as a crawler that analyzes web content to improve Meta AI search results.", "Meta states that allowing it helps Meta AI cite and link to the content; a site that disallows it opts out of that indexing. This check is informational and does not change the score.");
+      case "Meta-ExternalAgent":
+        return robots(def, "Meta documents Meta-ExternalAgent as a crawler that gathers web content to train foundation AI models or to improve products by indexing content directly.", "A site that disallows it opts out of this crawler. Meta documents robots.txt control for it. This check is informational and does not change the score.");
+      case "Meta-ExternalFetcher":
+        return robots(def, "Meta-ExternalFetcher fetches individual links at a user's request, supporting agentic AI features.", "Meta states that this crawler may bypass robots.txt rules, so this test shows the site's stated preference, not a guarantee. This check is informational and does not change the score.");
+      case "Amzn-SearchBot":
+        return robots(def, "Amazon documents Amzn-SearchBot as the crawler that powers search experiences in Amazon products, such as Alexa.", "Amazon states that it follows robots.txt, does not crawl content for generative AI training, and that setting changes can take about 24 hours. This check is informational and does not change the score.");
+      case "Amzn-User":
+        return robots(def, "Amzn-User fetches live web information when a user's action needs it, such as answering an Alexa question.", "Amazon states that Amzn-User may not follow all robots.txt directives because user-initiated actions can bypass them, so this test shows the site's stated preference, not a guarantee. This check is informational and does not change the score.");
+      case "Amazonbot":
+        return robots(def, "Amazon documents Amazonbot as its crawler, used to improve Amazon's products and services.", "Amazon says content it crawls may also be used to train its AI models; a site that disallows Amazonbot opts out of that crawler. This check is informational and does not change the score.");
+      case "CCBot":
+        return robots(def, "CCBot is Common Crawl's web crawler. Common Crawl publishes a public archive of the web that many AI developers use as training data.", "Common Crawl documents blocking CCBot with a robots.txt rule. It also warns that other crawlers pretend to be CCBot, so a server-log hit on that name is not proof. This check is informational and does not change the score.");
+      case "GoogleOther":
+        return robots(def, "Google documents GoogleOther as a generic crawler that product teams use to fetch publicly accessible content, such as one-off research crawls. It does not affect any specific product.", "Google says GoogleOther does not affect Search. Disallowing it opts the site out of those generic crawls. This check is informational and does not change the score.");
+      case "Google-CloudVertexBot":
+        return robots(def, "Google documents Google-CloudVertexBot as a crawler that fetches content when site owners request it, to build Vertex AI Agents.", "Google says it has no effect on Search or other products. A site that disallows it cannot have its content crawled for Vertex AI Agents. This check is informational and does not change the score.");
+      case "Storebot-Google":
+        return robots(def, "Google documents Storebot-Google as the crawler for all Google Shopping surfaces, such as the Shopping tab in Search.", "A site that disallows it is not crawled for Google Shopping. This check is informational and does not change the score.");
+      case "Googlebot-Image":
+        return robots(def, "Google documents Googlebot-Image as the crawler for images, logos and favicons used in Google Images, Discover, Video mode and Search features that show them. It follows Googlebot's rules when it has none of its own.", "Disallowing it keeps images out of those Google features. This check is informational and does not change the score.");
+      case "Googlebot-Video":
+        return robots(def, "Google documents Googlebot-Video as the crawler for video-related Search features and other video-dependent products. It follows Googlebot's rules when it has none of its own.", "Disallowing it keeps videos out of those Google features. This check is informational and does not change the score.");
+      case "YandexBot":
+        return robots(def, "Yandex documents YandexBot as its main indexing robot.", "A site that disallows YandexBot is not indexed by Yandex Search. Yandex also says that some of its other robots may ignore rules written for User-agent: Yandex. This check is informational and does not change the score.");
       case "Claude-User":
         return robots(def, "Claude-User retrieves a page when a Claude user asks a question that needs it.", "A site that disallows it may not be retrievable when a Claude user asks about it.");
       case "GPTBot":
@@ -133,23 +179,86 @@ export function explanationFor(def: TestDef): Explanation {
       return {
         whatWasTested: "The JSON-LD was searched for FAQPage markup.",
         whyItMatters: "FAQPage markup states questions and answers in machine-readable form.",
-        geoImplications: "It can make answerable content easier to extract. Google has limited where FAQ rich results are shown, so treat it as optional.",
+        geoImplications: "This check is informational and does not change the score. Google retired FAQ rich results in Search on 7 May 2026 and says no special structured data is needed for its generative AI features, so a missing FAQPage is not a defect. FAQ markup may still help other tools read the page, but no AI engine documents that.",
         whatToVerify: "That pages with real question-and-answer content mark them up as FAQPage.",
         verificationMethod: "Use Google's Rich Results Test or validator.schema.org on the page.",
         meaning: { fail: "No FAQPage markup was found." },
         title: { fail: "No FAQPage structured data" },
-        limitations: "A page without FAQs is not defective; this test has a low weight for that reason.",
+        limitations: "A page without FAQs is not defective, and existing FAQ markup does no harm according to Google. The test is shown for information only.",
       };
     case "GEO-201-LLMS-TXT":
       return {
         whatWasTested: "A request for /llms.txt at the site root.",
         whyItMatters: "llms.txt is a proposed convention for giving language models a concise, curated description of a site.",
-        geoImplications: "This check is informational and does not change the score. No major AI engine (OpenAI, Google, Anthropic, Perplexity) has confirmed that it reads llms.txt, so its effect on visibility is unproven. It is reported because it is a published convention for machine-readable context that may matter in future.",
+        geoImplications: "This check is informational and does not change the score. No major AI engine (OpenAI, Google, Anthropic, Perplexity) has confirmed that it reads llms.txt, and Google's guide for generative AI features says Google Search ignores it, so its effect on visibility is unproven. It is reported because it is a published convention for machine-readable context that may matter in future.",
         whatToVerify: "That {origin}/llms.txt returns HTTP 200 with useful content.",
         verificationMethod: "Run `curl -I {origin}/llms.txt` and check for HTTP 200.",
         meaning: { fail: "/llms.txt did not return HTTP 200." },
         title: { fail: "/llms.txt is not published" },
         limitations: "Only the file's existence is tested, not its content or whether any engine reads it.",
+      };
+    case "GEO-207-LLMS-LINKS":
+      return {
+        whatWasTested: "The links written inside /llms.txt were extracted, and up to 10 of those on the audited site were requested once each.",
+        whyItMatters: "An llms.txt file is a curated list of pages for language models. If its links lead to removed pages, the file points readers to nothing.",
+        geoImplications: "This check is informational and does not change the score. No major AI engine has confirmed that it reads llms.txt, and Google says it ignores it. Keeping the file accurate costs little if you choose to publish it.",
+        whatToVerify: "That every link in /llms.txt opens the page you intend, and that moved pages are listed at their new address.",
+        verificationMethod: "Open {origin}/llms.txt, click each link, or run `curl -I` on a few of them.",
+        meaning: {
+          fail: "Some sampled links in /llms.txt returned 404 or 410.",
+          inconclusive: "None of the sampled links could be confirmed (blocked, slow or refused requests).",
+          not_tested: "/llms.txt was not checked in this audit.",
+        },
+        title: { fail: "Some links in /llms.txt are broken", not_tested: "Links in /llms.txt were not checked" },
+        limitations: "A sample of at most 10 on-site links is requested, not every link. Only 404 and 410 count as broken; 403, 429, 5xx and timeouts are reported as unclear. Links to other sites are counted but not requested.",
+      };
+    case "GEO-208-MARKDOWN-NEGOTIATION":
+      return {
+        whatWasTested: "One request for the page with the header Accept: text/markdown, then the response's Content-Type and Vary headers.",
+        whyItMatters: "Cloudflare documents a feature (Markdown for Agents) where a client that sends Accept: text/markdown receives a Markdown version of the same page, with Vary including Accept so caches keep the versions apart.",
+        geoImplications: "This check is informational and does not change the score. Cloudflare is the only source that documents this behaviour; none of the AI providers Zyntlox tracks documents that its crawlers request Markdown.",
+        whatToVerify: "If you enable Markdown negotiation, that the Markdown matches the page's real content and that Vary: Accept is sent.",
+        verificationMethod: "Run `curl -sI -H \"Accept: text/markdown\" {origin}/` and look for Content-Type: text/markdown and a Vary header that includes Accept.",
+        meaning: {
+          fail: "The page did not return Markdown for an Accept: text/markdown request (or returned it without Vary: Accept).",
+          inconclusive: "The page did not return HTTP 200 for the Markdown request, so negotiation could not be judged.",
+          not_tested: "The Markdown request could not be made in this audit.",
+        },
+        title: { fail: "No Markdown version through content negotiation", not_tested: "Markdown negotiation was not checked" },
+        limitations: "Only the audited page is requested, once. A site may offer Markdown on other paths or through a different mechanism, such as a .md address.",
+      };
+    case "GEO-209-CONTENT-SIGNAL":
+      return {
+        whatWasTested: "robots.txt was read for Content-Signal lines, such as Content-Signal: search=yes, ai-train=no.",
+        whyItMatters: "Cloudflare published Content-Signal in September 2025 as a way to state in robots.txt whether content may be used for search, for real-time AI input (grounding) and for AI training.",
+        geoImplications: "This check is informational and does not change the score. It is a Cloudflare convention released under CC0, not an adopted standard, and no AI provider Zyntlox tracks has confirmed that it honours it.",
+        whatToVerify: "That the signals (search, ai-input, ai-train) match what you actually want, and that each is written as name=yes or name=no.",
+        verificationMethod: "Open {origin}/robots.txt and look for a Content-Signal line inside a User-agent group.",
+        meaning: { fail: "robots.txt has no valid Content-Signal line.", not_applicable: "robots.txt could not be read.", not_tested: "robots.txt was not checked." },
+        title: { fail: "No Content-Signal in robots.txt", not_tested: "Content-Signal was not checked" },
+        limitations: "Only the presence and syntax of the line are checked, not whether any crawler obeys it. A site on Cloudflare's managed robots.txt may have the line added for it.",
+      };
+    case "GEO-210-CONTENT-USAGE":
+      return {
+        whatWasTested: "robots.txt was read for Content-Usage lines, such as Content-Usage: train-ai=n.",
+        whyItMatters: "The IETF AI Preferences working group is drafting a Content-Usage rule for robots.txt (and a Content-Usage HTTP header) so sites can state preferences for AI uses of their content.",
+        geoImplications: "This check is informational and does not change the score. The rule is defined in an Internet-Draft, which is a work in progress and may change, and Zyntlox has not found a provider that documents honouring it.",
+        whatToVerify: "That any Content-Usage line follows the current draft's syntax and states the preference you intend.",
+        verificationMethod: "Open {origin}/robots.txt and look for a Content-Usage line inside a User-agent group.",
+        meaning: { fail: "robots.txt has no Content-Usage line.", not_applicable: "robots.txt could not be read.", not_tested: "robots.txt was not checked." },
+        title: { fail: "No Content-Usage in robots.txt", not_tested: "Content-Usage was not checked" },
+        limitations: "Only the presence of the line is checked, not its values. The Content-Usage HTTP response header from the same draft is not checked.",
+      };
+    case "GEO-211-API-CATALOG":
+      return {
+        whatWasTested: "A request for /.well-known/api-catalog, reading the HTTP status and Content-Type.",
+        whyItMatters: "RFC 9727 defines /.well-known/api-catalog as a standard place to publish a machine-readable list of a site's public APIs, as a Linkset (application/linkset+json).",
+        geoImplications: "This check is informational and does not change the score. Most sites have no public API, so its absence is normal. It matters only if you want software, including agents, to find your APIs.",
+        whatToVerify: "If you publish APIs, that /.well-known/api-catalog returns a Linkset with media type application/linkset+json.",
+        verificationMethod: "Run `curl -sI -H \"Accept: application/linkset+json\" {origin}/.well-known/api-catalog`.",
+        meaning: { fail: "No API catalog is published at /.well-known/api-catalog, or it is served with another media type.", inconclusive: "The address answered with a status that may come from a firewall.", not_tested: "The request could not be made." },
+        title: { fail: "No API catalog at /.well-known/api-catalog", not_tested: "The API catalog was not checked" },
+        limitations: "Only the address and media type are checked, not the catalog's content.",
       };
     case "GEO-202-SITEMAP-DIRECTIVE":
       return {
@@ -208,6 +317,21 @@ export function explanationFor(def: TestDef): Explanation {
         },
         title: { fail: "Sitemap lastmod dates are not valid", warn: "Some sitemap lastmod dates are not valid", not_tested: "Sitemap lastmod dates were not checked" },
         limitations: "Only the format is checked. The test cannot tell whether a date matches when the page actually changed.",
+      };
+    case "GEO-206-SITEMAP-LASTMOD-PLAUSIBLE":
+      return {
+        whatWasTested: "The valid <lastmod> values in the sitemap were checked for dates more than a day in the future, and for one identical day on every URL (judged only when at least 5 valid values exist).",
+        whyItMatters: "Google documents that it uses lastmod only if it is consistently and verifiably accurate, and that it should reflect the last significant update. A date in the future, or the same date copied onto every page, cannot be accurate.",
+        geoImplications: "This check is informational and does not change the score. Accurate dates help crawlers decide which pages changed. Google documents lastmod for its own search; other providers' use of it is not documented here.",
+        whatToVerify: "That each lastmod is the date the page's content last changed in a way that matters, not the date the sitemap was generated.",
+        verificationMethod: "Open the sitemap, compare a few lastmod values with the pages' real update dates, and check the dates are not later than today.",
+        meaning: {
+          fail: "Some lastmod values look inaccurate: they are in the future, or every URL shares one date.",
+          inconclusive: "The sitemap could not be read well enough to judge its lastmod values.",
+          not_tested: "The sitemap analysis was not run for this audit.",
+        },
+        title: { fail: "Some sitemap lastmod dates look inaccurate", not_tested: "Sitemap lastmod plausibility was not checked" },
+        limitations: "Only impossible patterns are caught. A plausible date that is wrong is not detected, and the 5-value threshold for 'every URL has the same day' is a Zyntlox judgement. A site that really published everything on one day would be flagged.",
       };
     case "GEO-502-TLS-CERT":
       return {

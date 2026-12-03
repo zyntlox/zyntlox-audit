@@ -17,16 +17,16 @@ const ONE_STAT = "Results in 60 seconds, up to 50% faster.";
 const check = (r: ReturnType<typeof computeZgiMathematicalAudit>, id: string) => r.checks.find((c) => c.id === id);
 
 describe("computeZgiMathematicalAudit — crawler access via the RFC 9309 parser", () => {
-  it("regression: the zyntlox.com-like input (all bots allowed, no Org, FAQ only, 1 stat, sitemap, no llms.txt) scores 59 under ZGI v2.6 (no simulated requests run)", () => {
+  it("regression: the zyntlox.com-like input (all bots allowed, no Org, FAQ only, 1 stat, sitemap, no llms.txt) scores 53 under ZGI v3.0 (no simulated requests run)", () => {
     const r = computeZgiMathematicalAudit(
       "https://example.test/",
       forensic(200, "User-agent: *\nAllow: /\nSitemap: https://example.test/sitemap.xml\n"),
       ONE_STAT
     );
-    // crawler 30 + entity 35×(1/6) + context 20×1 (llms.txt is informational, so only the sitemap is scored) + citability 15×0.2 = 58.83
-    assert.equal(r.geoScore, 59);
+    // crawler 30 + entity 0 (FAQPage is informational since v2.8, so nothing in the entity category passes) + context 20×1 (llms.txt is informational, so only the sitemap is scored) + citability 15×0.2 = 53
+    assert.equal(r.geoScore, 53);
     assert.equal(r.pillars.crawlerAccess.score, 30);
-    assert.equal(r.formulaVersion, "2.7");
+    assert.equal(r.formulaVersion, "3.7");
   });
 
   it("grouped Disallow blocks both training bots, with the exact line as evidence, without moving the score (a policy choice)", () => {
@@ -40,7 +40,7 @@ describe("computeZgiMathematicalAudit — crawler access via the RFC 9309 parser
     assert.equal(check(r, "claude_bot")?.severity, "Informational");
     assert.match(check(r, "gpt_bot")?.finding ?? "", /line 3/);
     assert.equal(check(r, "oai_search")?.status, "pass");
-    assert.equal(r.geoScore, 59);
+    assert.equal(r.geoScore, 53);
   });
 
   it("a bot blocked only from /admin is NOT reported as blocked", () => {
@@ -70,7 +70,7 @@ describe("computeZgiMathematicalAudit — crawler access via the RFC 9309 parser
     }
   });
 
-  it("no forensic data at all (fetcher unavailable) also refuses to score", () => {
+  it("no forensic data at all (scraper unavailable) also refuses to score", () => {
     assert.throws(() => computeZgiMathematicalAudit("https://example.test/", null, ONE_STAT), CrawlerDataUnavailableError);
     assert.throws(() => computeZgiMathematicalAudit("https://example.test/", undefined, ONE_STAT), CrawlerDataUnavailableError);
   });
