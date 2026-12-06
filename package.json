@@ -2,7 +2,16 @@
   "name": "zyntlox-audit",
   "version": "0.4.0",
   "description": "Deterministic GEO (AI-search readiness) audit for any website. ZGI score, per-crawler robots.txt evidence, no AI-written findings.",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "FSL-1.1-MIT",
+  "author": "Zyntlox <hello@zyntlox.com>",
+  "homepage": "https://zyntlox.com/open-source",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zyntlox/zyntlox-audit.git"
+  },
+  "bugs": {
+    "url": "https://github.com/zyntlox/zyntlox-audit/issues"
+  },
   "type": "module",
   "bin": {
     "zyntlox-audit": "dist/cli.js"
@@ -26,7 +35,8 @@
     "cli"
   ],
   "scripts": {
-    "build": "esbuild src/cli/bin.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/cli.js --banner:js=\"#!/usr/bin/env node\" && chmod +x dist/cli.js",
+    "build": "esbuild src/cli/bin.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/cli.js --banner:js=\"#!/usr/bin/env node\" && node -e \"require('fs').chmodSync('dist/cli.js', 0o755)\"",
+    "prepublishOnly": "npm run build",
     "test": "tsx --test \"src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
