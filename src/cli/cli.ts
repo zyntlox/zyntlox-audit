@@ -155,14 +155,33 @@ export async function main(argv: string[]): Promise<number> {
     return 2;
   }
 
+  const o = await runAuditOnce(a);
+  if (o.json) process.stdout.write(JSON.stringify(o.json, null, 2) + "\n");
+  else if (o.text !== undefined) process.stdout.write(o.text);
+  else if (o.error) process.stderr.write(`Error: ${o.error}\n`);
+  return o.code;
+}
+
+/** What one audit produced, without printing it: the command line prints it, the scanner stores it. */
+export interface AuditOutcome {
+  code: number;
+  /** The --json payload (only when args.json is set). */
+  json?: Record<string, unknown>;
+  /** The human-readable report (only when args.json is not set). */
+  text?: string;
+  error?: string;
+}
+
+/**
+ * Runs one audit and returns it. It writes nothing to stdout or stderr, so many can run at once in one process.
+ * `a.url` must be set and `a.error` empty; main() checks that first.
+ */
+export async function runAuditOnce(a: Args): Promise<AuditOutcome> {
+  if (!a.url) return { code: 2, error: "No URL." };
   const got = await collect(a.url, { respectRobots: a.respectRobots });
   if (!got.ok) {
-    if (got.blockedByRobots && a.json) {
-      process.stdout.write(JSON.stringify({ tool: "zyntlox-audit", formulaVersion: ZGI_VERSION, url: a.url, blockedByRobots: got.blockedByRobots, error: got.error }, null, 2) + "\n");
-      return 2;
-    }
-    process.stderr.write(`Error: ${got.error}\n`);
-    return 2;
+    if (got.blockedByRobots && a.json) return { code: 2, error: got.error, json: { tool: "zyntlox-audit", formulaVersion: ZGI_VERSION, url: a.url, blockedByRobots: got.blockedByRobots, error: got.error } };
+    return { code: 2, error: got.error };
   }
   const probes = a.probe && a.simulate ? await probeCrawlers(got.finalUrl, got.forensic.robots) : [];
   const notes = [...got.notes];
@@ -194,8 +213,7 @@ export async function main(argv: string[]): Promise<number> {
     audit = computeZgiMathematicalAudit(got.finalUrl, forensic, text, probes.length ? probes : null, Boolean(rendered?.ok), extras);
   } catch (err) {
     if (err instanceof CrawlerDataUnavailableError) {
-      process.stderr.write(`Error: ${err.message}\n`);
-      return 2;
+      return { code: 2, error: err.message };
     }
     throw err;
   }
@@ -216,13 +234,10 @@ export async function main(argv: string[]): Promise<number> {
   const pagesTested = perPage.length + 1;
   if (extras.crawl?.truncated) notes.push(`The crawl stopped at ${extras.crawl.fetched + 1} pages (the limit or the time budget); ${extras.crawl.discovered - extras.crawl.fetched - 1} more URLs were seen but not tested. Raise --max-pages to test more.`);
 
+  const code = a.minScore !== undefined && audit.geoScore < a.minScore ? 1 : 0;
   if (a.json) {
-    process.stdout.write(
-      JSON.stringify({ pagesTested, skippedByRobots: extras.crawl?.skippedByRobots ?? null, respectRobots: a.respectRobots, pages: [{ url: got.finalUrl, score: audit.geoScore, grade: audit.grade, start: true }, ...perPage.map((x) => x.page)], siteSummary, tool: "zyntlox-audit", formulaVersion: ZGI_VERSION, url: got.finalUrl, score: audit.geoScore, grade: audit.grade, categories: audit.scoring!.categories, coverage: audit.scoring!.coverage, checks: audit.scoring!.tests.map((k) => ({ testId: k.id, state: k.state, severity: k.severity, weight: k.weight, points: k.points, maxPoints: k.maxPoints, name: k.name, evidence: k.evidence })), engines: audit.engines, crawlerProbes: probes, crawl: audit.crawl ?? null, findings: audit.findings, notes }, null, 2) + "\n"
-    );
-  } else {
-    process.stdout.write(render(audit, got.finalUrl, notes, a.color, probes) + "\n");
-    process.stdout.write(renderPages(perPage.map((x) => x.page), siteSummary, pagesTested, a.color) + "\n");
+    return { code, json: { pagesTested, skippedByRobots: extras.crawl?.skippedByRobots ?? null, respectRobots: a.respectRobots, pages: [{ url: got.finalUrl, score: audit.geoScore, grade: audit.grade, start: true }, ...perPage.map((x) => x.page)], siteSummary, tool: "zyntlox-audit", formulaVersion: ZGI_VERSION, url: got.finalUrl, score: audit.geoScore, grade: audit.grade, categories: audit.scoring!.categories, coverage: audit.scoring!.coverage, checks: audit.scoring!.tests.map((k) => ({ testId: k.id, state: k.state, severity: k.severity, weight: k.weight, points: k.points, maxPoints: k.maxPoints, name: k.name, evidence: k.evidence })), engines: audit.engines, crawlerProbes: probes, crawl: audit.crawl ?? null, findings: audit.findings, notes } };
   }
-  return a.minScore !== undefined && audit.geoScore < a.minScore ? 1 : 0;
+  return { code, text: render(audit, got.finalUrl, notes, a.color, probes) + "\n" + renderPages(perPage.map((x) => x.page), siteSummary, pagesTested, a.color) + "\n" };
 }
+
