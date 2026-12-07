@@ -38,7 +38,9 @@
     "build": "esbuild src/cli/bin.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/cli.js --banner:js=\"#!/usr/bin/env node\" && node -e \"require('fs').chmodSync('dist/cli.js', 0o755)\"",
     "prepublishOnly": "npm run build",
     "test": "tsx --test \"src/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "scan": "tsx src/scanner/scan.ts",
+    "dataset": "tsx src/scanner/build-dataset.ts"
   },
   "devDependencies": {
     "esbuild": "^0.25.0",

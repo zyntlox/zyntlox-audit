@@ -1,0 +1,198 @@
+name: Dataset
+
+# Monthly scan of the frozen domain list, built into the open dataset.
+#  - Schedule: the 7th of each month, 03:00 UTC (08:00 in Pakistan). The first run is started by hand.
+#  - The domain list is frozen once: the first run takes every 5th rank of the Tranco top-1M (about 200,000 domains)
+#    and stores it as the release "dataset-domains". Every later run reads that same list, so each domain gets one
+#    row per month. To start a new list, delete that release.
+#  - Each shard scans its slice with the scanner (src/scanner/scan.ts): robots.txt obeyed, public pages only,
+#    3 pages per domain, 10 for the top 10,000 ranks.
+#  - The last job builds the table (src/scanner/build-dataset.ts), publishes it as the release "dataset-<date>"
+#    and, when the repository variable HF_DATASET and the secret HF_TOKEN are set, uploads it to Hugging Face.
+
+on:
+  schedule:
+    - cron: "0 3 7 * *"
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "Parallel jobs (1 to 20)"
+        type: string
+        default: "20"
+      concurrency:
+        description: "Domains in flight at once in each job (1 to 500)"
+        type: string
+        default: "100"
+      limit:
+        description: "Only the first N domains of each shard (0 = all). For a test run."
+        type: string
+        default: "0"
+      publish:
+        description: "Publish the release and upload to Hugging Face (turn off for a test run)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: dataset
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SHARDS: ${{ inputs.shards || '20' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+      date: ${{ steps.pick.outputs.date }}
+      list_id: ${{ steps.freeze.outputs.list_id }}
+    steps:
+      - id: pick
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, datetime
+          n = int(os.environ["SHARDS"])
+          if not 1 <= n <= 20:
+              raise SystemExit("shards must be from 1 to 20")
+          print("matrix=" + json.dumps({"include": [{"shard": i, "count": n} for i in range(n)]}))
+          print("date=" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"))
+          PY
+      - id: freeze
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          if gh release view dataset-domains --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Using the frozen list."
+            gh release download dataset-domains --repo "$GITHUB_REPOSITORY" -p domains.csv -p tranco-list-id.txt
+          else
+            echo "No frozen list yet: building it from the Tranco top-1M."
+            ID=$(curl -fsS https://tranco-list.eu/api/lists/date/latest | python3 -c 'import sys,json; print(json.load(sys.stdin)["list_id"])')
+            curl -fsSL "https://tranco-list.eu/download/$ID/1000000" -o tranco.csv
+            echo "$ID" > tranco-list-id.txt
+            awk 'NR % 5 == 1' tranco.csv > domains.csv
+            test "$(wc -l < domains.csv)" -gt 150000
+            gh release create dataset-domains domains.csv tranco-list-id.txt --repo "$GITHUB_REPOSITORY" \
+              --title "Frozen domain list" \
+              --notes "Every 5th rank of Tranco list $ID. The same list is scanned every month. Delete this release to start a new list."
+          fi
+          echo "list_id=$(cat tranco-list-id.txt)" >> "$GITHUB_OUTPUT"
+          echo "Domains: $(wc -l < domains.csv)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: domains
+          path: |
+            domains.csv
+            tranco-list-id.txt
+          retention-days: 7
+
+  scan:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@v4
+        with:
+          name: domains
+      - name: Scan
+        env:
+          # Node resolves host names on a small thread pool (4 by default); many domains at once queue there and time out.
+          UV_THREADPOOL_SIZE: "128"
+        run: |
+          node --import tsx src/scanner/scan.ts --list domains.csv --mode light --out data --scanner github \
+            --date "${{ needs.plan.outputs.date }}" --shard "${{ matrix.shard }}/${{ matrix.count }}" \
+            --concurrency "${{ inputs.concurrency || '100' }}" --limit "${{ inputs.limit || '0' }}" \
+            --pages 3 --deep-rank 10000 --deep-pages 10 | tee scan.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scan-${{ matrix.shard }}
+          path: |
+            data/
+            scan.log
+          retention-days: 30
+          if-no-files-found: warn
+
+  publish:
+    needs: [plan, scan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.scan.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: scan-*
+          path: scans
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: domains
+      - name: Build the table
+        run: |
+          node --import tsx src/scanner/build-dataset.ts --in scans --out dist --date "${{ needs.plan.outputs.date }}" \
+            --list-id "${{ needs.plan.outputs.list_id }}" --domains domains.csv
+          cp domains.csv dist/domains.csv
+          cat "dist/scan_date=${{ needs.plan.outputs.date }}/MANIFEST.json"
+      - name: Parquet (optional)
+        continue-on-error: true
+        run: |
+          pip install --quiet pyarrow
+          python3 - <<'PY'
+          import pyarrow as pa, pyarrow.csv as pc, pyarrow.parquet as pq, glob
+          ints = ["rank", "score", "crawler_access", "entity_graph", "machine_context", "citability", "robots_status", "attempt"]
+          for f in glob.glob("dist/scan_date=*/summary.csv"):
+              types = {c: pa.int32() for c in ints}
+              types["seconds"] = pa.float32()
+              t = pc.read_csv(f, convert_options=pc.ConvertOptions(column_types=types, strings_can_be_null=True, null_values=[""]))
+              pq.write_table(t, f.replace(".csv", ".parquet"), compression="zstd")
+          PY
+      - name: Publish the release
+        if: ${{ inputs.publish != false }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          D="dist/scan_date=${{ needs.plan.outputs.date }}"
+          FILES="$D/summary.csv.gz $D/MANIFEST.json dist/DATA_DICTIONARY.md"
+          [ -f "$D/summary.parquet" ] && FILES="$FILES $D/summary.parquet"
+          [ -f "$D/missing_domains.txt" ] && FILES="$FILES $D/missing_domains.txt"
+          gh release create "dataset-${{ needs.plan.outputs.date }}" $FILES --repo "$GITHUB_REPOSITORY" \
+            --title "Dataset ${{ needs.plan.outputs.date }}" \
+            --notes "Scan of ${{ needs.plan.outputs.date }}. Tranco list ${{ needs.plan.outputs.list_id }}. Columns: DATA_DICTIONARY.md. Counts and checksums: MANIFEST.json."
+      - name: Upload to Hugging Face
+        if: ${{ inputs.publish != false && vars.HF_DATASET != '' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET: ${{ vars.HF_DATASET }}
+        run: |
+          pip install --quiet huggingface_hub
+          python3 - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          api.upload_folder(repo_id=os.environ["HF_DATASET"], repo_type="dataset", folder_path="dist",
+                            commit_message="Scan ${{ needs.plan.outputs.date }}")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dataset-${{ needs.plan.outputs.date }}
+          path: dist/
+          retention-days: 30
