@@ -5,6 +5,7 @@ name: Dataset
 #  - The domain list is frozen once: the first run takes every 5th rank of the Tranco top-1M (about 200,000 domains)
 #    and stores it as the release "dataset-domains". Every later run reads that same list, so each domain gets one
 #    row per month. To start a new list, delete that release.
+#  - The slices run one after the other (about 10,000 domains an hour, then a 15 minute break), 20 slices in all.
 #  - Each shard scans its slice with the scanner (src/scanner/scan.ts): robots.txt obeyed, public pages only,
 #    3 pages per domain, 10 for the top 10,000 ranks.
 #  - The last job builds the table (src/scanner/build-dataset.ts), publishes it as the release "dataset-<date>"
@@ -20,9 +21,13 @@ on:
         type: string
         default: "20"
       concurrency:
-        description: "Domains in flight at once in each job (1 to 500)"
+        description: "Domains in flight at once in each job (1 to 500). 40 is about 10,000 domains an hour."
         type: string
-        default: "100"
+        default: "40"
+      break_minutes:
+        description: "Pause between two jobs, so the scan is not continuous"
+        type: string
+        default: "15"
       limit:
         description: "Only the first N domains of each shard (0 = all). For a test run."
         type: string
@@ -59,7 +64,7 @@ jobs:
           n = int(os.environ["SHARDS"])
           if not 1 <= n <= 20:
               raise SystemExit("shards must be from 1 to 20")
-          print("matrix=" + json.dumps({"include": [{"shard": i, "count": n} for i in range(n)]}))
+          print("matrix=" + json.dumps({"include": [{"shard": i, "count": n, "last": i == n - 1} for i in range(n)]}))
           print("date=" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"))
           PY
       - id: freeze
@@ -97,6 +102,8 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
+      # One job at a time: each job scans one slice (about 10,000 domains, roughly an hour), then pauses.
+      max-parallel: 1
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
@@ -114,7 +121,7 @@ jobs:
         run: |
           node --import tsx src/scanner/scan.ts --list domains.csv --mode light --out data --scanner github \
             --date "${{ needs.plan.outputs.date }}" --shard "${{ matrix.shard }}/${{ matrix.count }}" \
-            --concurrency "${{ inputs.concurrency || '100' }}" --limit "${{ inputs.limit || '0' }}" \
+            --concurrency "${{ inputs.concurrency || '40' }}" --limit "${{ inputs.limit || '0' }}" \
             --pages 3 --deep-rank 10000 --deep-pages 10 | tee scan.log
       - uses: actions/upload-artifact@v4
         if: always()
@@ -125,6 +132,9 @@ jobs:
             scan.log
           retention-days: 30
           if-no-files-found: warn
+      - name: Break before the next slice
+        if: ${{ always() && !matrix.last }}
+        run: sleep $(( ${{ inputs.break_minutes || '15' }} * 60 ))
 
   publish:
     needs: [plan, scan]
