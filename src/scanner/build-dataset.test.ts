@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { datasetCard, OPEN_COLUMNS, COLUMNS, splitCsv, readSummaries, validate, buildTable, dataDictionary, parseArgs, main } from "./build-dataset";
+import { readFrozen, datasetCard, OPEN_COLUMNS, COLUMNS, splitCsv, readSummaries, validate, buildTable, dataDictionary, parseArgs, main } from "./build-dataset";
 
 const HEAD = "domain,rank,status,score,crawler_access,entity_graph,machine_context,citability,bots_blocked_by_robots,bots_blocked_by_server,robots_status,robots_sha256,llms_txt_status,seconds,scan_date,mode,zgi_version,scanner,failure,attempt";
 const line = (d: string, rank: number, status: string, score: string, attempt = 1, extra = "") =>
@@ -96,4 +96,10 @@ test("the dataset card has the license, the status counts and the limits, and no
   assert.match(c, /not the whole web/);
   assert.match(c, /Empty means not measured, never zero/);
   assert.doesNotMatch(c, /\b(beta|team|solo|founder)\b/i);
+});
+
+test("the frozen list is read the way the scanner reads it: no www., no duplicates", () => {
+  const f = join(mkdtempSync(join(tmpdir(), "bd-fz-")), "domains.csv");
+  writeFileSync(f, "1,google.com\r\n2,www.idf.il\r\n3,IDF.il\r\n4,a.com\r\n");
+  assert.deepEqual(readFrozen(f), ["google.com", "idf.il", "a.com"]);
 });
