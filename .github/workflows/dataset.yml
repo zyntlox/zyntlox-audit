@@ -41,7 +41,15 @@ on:
         type: string
         default: ""
       date:
-        description: "Scan date YYYY-MM-DD (only with from_run; the date of that earlier run)"
+        description: "Scan date YYYY-MM-DD (only with from_run, fill_from_run or extra_run: the date of the original run)"
+        type: string
+        default: ""
+      fill_from_run:
+        description: "Fill run: ID of a publish-only run (with publish off) whose dataset artifact lists missing domains. Scans only those, in one job."
+        type: string
+        default: ""
+      extra_run:
+        description: "Publish only: ID of a fill run whose scan artifacts are merged with those of from_run"
         type: string
         default: ""
 
@@ -68,10 +76,11 @@ jobs:
       - id: pick
         env:
           DATE_IN: ${{ inputs.date }}
+          FILL: ${{ inputs.fill_from_run }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os, datetime
-          n = int(os.environ["SHARDS"])
+          n = 1 if os.environ.get("FILL") else int(os.environ["SHARDS"])
           if not 1 <= n <= 20:
               raise SystemExit("shards must be from 1 to 20")
           print("matrix=" + json.dumps({"include": [{"shard": i, "count": n, "last": i == n - 1} for i in range(n)]}))
@@ -125,12 +134,42 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: domains
+      - name: Missing domains of an earlier run (fill run only)
+        if: ${{ inputs.fill_from_run != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: dataset-${{ needs.plan.outputs.date }}
+          path: fill
+          run-id: ${{ inputs.fill_from_run }}
+          github-token: ${{ github.token }}
+      - name: Pick the list
+        env:
+          FILL: ${{ inputs.fill_from_run }}
+          DATE: ${{ needs.plan.outputs.date }}
+        run: |
+          if [ -z "$FILL" ]; then cp domains.csv list.csv; else
+            python3 - <<'PY'
+          import os
+          date = os.environ["DATE"]
+          missing = {l.strip().lower() for l in open(f"fill/scan_date={date}/missing_domains.txt") if l.strip()}
+          out = []
+          for l in open("domains.csv"):
+              l = l.strip()
+              if l and l.split(",")[-1].lower().removeprefix("www.") in missing:
+                  out.append(l)
+          if not out:
+              raise SystemExit("no missing domains found")
+          open("list.csv", "w").write("\n".join(out) + "\n")
+          print(len(out), "domains to scan")
+          PY
+          fi
       - name: Scan
         env:
           # Node resolves host names on a small thread pool (4 by default); many domains at once queue there and time out.
           UV_THREADPOOL_SIZE: "128"
         run: |
-          node --import tsx src/scanner/scan.ts --list domains.csv --mode light --out data --scanner github \
+          set -o pipefail
+          node --import tsx src/scanner/scan.ts --list list.csv --mode light --out data --scanner github \
             --date "${{ needs.plan.outputs.date }}" --shard "${{ matrix.shard }}/${{ matrix.count }}" \
             --concurrency "${{ inputs.concurrency || '40' }}" --limit "${{ inputs.limit || '0' }}" \
             --pages 3 --deep-rank 10000 --deep-pages 10 | tee scan.log
@@ -149,7 +188,7 @@ jobs:
 
   publish:
     needs: [plan, scan]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.scan.result != 'skipped' || inputs.from_run != '') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && inputs.fill_from_run == '' && (needs.scan.result != 'skipped' || inputs.from_run != '') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -165,6 +204,15 @@ jobs:
           path: scans
           merge-multiple: true
           run-id: ${{ inputs.from_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Scan artifacts of the fill run
+        if: ${{ inputs.extra_run != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: scan-*
+          path: scans
+          merge-multiple: true
+          run-id: ${{ inputs.extra_run }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:

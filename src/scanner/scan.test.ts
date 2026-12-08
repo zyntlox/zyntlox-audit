@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { doneDomains, failureClass, latestRows, parseDomainList, reclassify, parseScanArgs, parseShard, runScan, scanDelta, summaryRow, SUMMARY_HEADER, type DomainEntry, type ScanOptions, type ScanRecord } from "./scan";
+import { isUndiciAssertion, doneDomains, failureClass, latestRows, parseDomainList, reclassify, parseScanArgs, parseShard, runScan, scanDelta, summaryRow, SUMMARY_HEADER, type DomainEntry, type ScanOptions, type ScanRecord } from "./scan";
 
 const rec = (d: DomainEntry, over: Partial<ScanRecord> = {}): ScanRecord => ({
   domain: d.domain, rank: d.rank, date: "2026-12-20", mode: "light", scanner: "github", zgiVersion: "3.7", cliVersion: "0.4.0", status: "ok", durationMs: 1500, attempt: 1, ...over,
@@ -206,5 +206,15 @@ describe("depth by rank", () => {
     if ("error" in o) return;
     await runScan([{ domain: "big.com", rank: 5 }, { domain: "small.com", rank: 5000 }, { domain: "none.com", rank: null }], o, fake as never, () => {});
     assert.deepEqual(seen, { "big.com": 10, "small.com": 3, "none.com": 3 });
+  });
+});
+
+describe("crash guard", () => {
+  it("recognises the undici parser assertion and nothing else", () => {
+    const a = Object.assign(new Error("false == true"), { code: "ERR_ASSERTION", stack: "AssertionError [ERR_ASSERTION]: false == true\n    at Parser.finish (node:internal/deps/undici/undici:6229:9)" });
+    assert.ok(isUndiciAssertion(a));
+    assert.ok(!isUndiciAssertion(Object.assign(new Error("x"), { code: "ERR_ASSERTION", stack: "at somewhere/else.ts:1" })));
+    assert.ok(!isUndiciAssertion(new Error("boom")));
+    assert.ok(!isUndiciAssertion(null));
   });
 });
