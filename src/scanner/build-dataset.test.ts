@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { OPEN_COLUMNS, COLUMNS, splitCsv, readSummaries, validate, buildTable, dataDictionary, parseArgs, main } from "./build-dataset";
+import { datasetCard, OPEN_COLUMNS, COLUMNS, splitCsv, readSummaries, validate, buildTable, dataDictionary, parseArgs, main } from "./build-dataset";
 
 const HEAD = "domain,rank,status,score,crawler_access,entity_graph,machine_context,citability,bots_blocked_by_robots,bots_blocked_by_server,robots_status,robots_sha256,llms_txt_status,seconds,scan_date,mode,zgi_version,scanner,failure,attempt";
 const line = (d: string, rank: number, status: string, score: string, attempt = 1, extra = "") =>
@@ -86,4 +86,14 @@ test("main writes files, refuses on broken rules", () => {
 test("parseArgs", () => {
   assert.ok("error" in parseArgs([]));
   assert.ok(!("error" in parseArgs(["--in", "a", "--out", "b", "--date", "2026-12-14", "--list-id", "X"])));
+});
+
+test("the dataset card has the license, the status counts and the limits, and no promises", () => {
+  const c = datasetCard({ scan_date: "2026-12-07", tranco_list_id: "Y82ZG", rows: 200000, status_counts: { ok: 115000, blocked_by_robots: 13000 }, zgi_versions: ["3.7"], scanners: ["github"] });
+  assert.match(c, /^---\nlicense: cc-by-4.0/);
+  assert.match(c, /Y82ZG/);
+  assert.match(c, /ok \(115,000\)/);
+  assert.match(c, /not the whole web/);
+  assert.match(c, /Empty means not measured, never zero/);
+  assert.doesNotMatch(c, /\b(beta|team|solo|founder)\b/i);
 });
