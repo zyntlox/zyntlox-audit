@@ -141,6 +141,54 @@ export function dataDictionary(): string {
   ].join("\n");
 }
 
+/** The dataset card (README) for Hugging Face and the release. Wording and license are the owner's to approve. */
+export function datasetCard(m: { scan_date: string; tranco_list_id: string; rows: number; status_counts: Record<string, number>; zgi_versions: string[]; scanners: string[] }): string {
+  const n = (k: string) => (m.status_counts[k] ?? 0).toLocaleString("en-US");
+  return [
+    "---",
+    "license: cc-by-4.0",
+    "pretty_name: AI crawler readiness of about 200,000 websites",
+    "language:",
+    "- en",
+    "tags:",
+    "- robots-txt",
+    "- ai-crawlers",
+    "- llms-txt",
+    "- web-crawling",
+    "size_categories:",
+    "- 100K<n<1M",
+    "---",
+    "",
+    "# AI crawler readiness of about 200,000 websites",
+    "",
+    `One row per domain and scan date. This release: scan of ${m.scan_date}, ${m.rows.toLocaleString("en-US")} domains. The same domain list is scanned again every month, so rows of different dates can be compared.`,
+    "",
+    "## What is in it",
+    `The domains are every 5th rank of Tranco list ${m.tranco_list_id} (top 1,000,000). The list is fixed once and reused, so changes between months come from the sites, not from a changing list. Columns are described in DATA_DICTIONARY.md; counts and checksums are in MANIFEST.json.`,
+    "",
+    "## How it was measured",
+    `Our open scanner (https://github.com/zyntlox/zyntlox-audit) read robots.txt first and obeyed it for the user agent \`ZyntloxAudit\`; it fetched public pages only, 3 pages per domain (10 for the top 10,000 ranks). Scores come from the Zyntlox GEO Index (ZGI ${m.zgi_versions.join(", ")}), a fixed set of documented tests: no language model is involved, so the same page gives the same score. Scanner: ${m.scanners.join(", ")}.`,
+    "",
+    "## Status of a row",
+    `- ok (${n("ok")}): the start page was audited and has a score.`,
+    `- blocked_by_robots (${n("blocked_by_robots")}): robots.txt was read and disallows our crawler, so nothing else was requested.`,
+    `- robots_unavailable (${n("robots_unavailable")}): robots.txt could not be read (network error, timeout or HTTP 5xx). RFC 9309 treats this as closed.`,
+    `- unreachable (${n("unreachable")}): the start page was refused or could not be fetched.`,
+    `- error (${n("error")}): the scanner failed on this domain.`,
+    "",
+    "## Read this before using it",
+    "- It is a sample of the Tranco top 1,000,000, not the whole web.",
+    "- A row without a score is not a missing value: the site refused, did not answer, or no longer exists. Empty means not measured, never zero.",
+    "- Many unreachable and unreadable rows are domains that are not websites (infrastructure, parked or expired domains). A test on a random sample of unreadable robots.txt rows found mostly host names that do not resolve, time-outs and invalid certificates; it did not prove the cause for every row.",
+    "- Requests come from data-centre addresses. A site can answer a data-centre address differently from a normal visitor.",
+    "- The scores describe how ready a site is for AI crawlers by the ZGI tests. They are not a ranking of how often a site is cited by AI answers.",
+    "",
+    "## License and citation",
+    "The data is released under CC BY 4.0. Please cite as: Zyntlox, *AI crawler readiness of about 200,000 websites* (scan of " + m.scan_date + "), https://zyntlox.com.",
+    "",
+  ].join("\n");
+}
+
 export function parseArgs(argv: string[]): { in: string; out: string; date: string; listId: string; domains?: string } | { error: string } {
   const o: Record<string, string> = {};
   for (let i = 0; i < argv.length; i += 2) {
@@ -170,6 +218,7 @@ export function main(argv: string[]): number {
   writeFileSync(join(dir, "summary.csv.gz"), gz);
   writeFileSync(join(dir, "MANIFEST.json"), JSON.stringify({ ...built.manifest, source_files: files, source_rows: rawRows, sha256: { "summary.csv": sha256(built.csv), "summary.csv.gz": sha256(gz) } }, null, 2) + "\n");
   writeFileSync(join(resolve(a.out), "DATA_DICTIONARY.md"), dataDictionary());
+  writeFileSync(join(resolve(a.out), "README.md"), datasetCard(built.manifest as never));
   if (built.missing.length) writeFileSync(join(dir, "missing_domains.txt"), built.missing.join("\n") + "\n");
   console.log(`${rows.length} domain(s) from ${files} file(s); ${built.missing.length} of the frozen list missing. ${JSON.stringify(built.manifest.status_counts)}`);
   return 0;
