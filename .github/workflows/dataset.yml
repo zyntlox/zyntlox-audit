@@ -36,6 +36,14 @@ on:
         description: "Publish the release and upload to Hugging Face (turn off for a test run)"
         type: boolean
         default: true
+      from_run:
+        description: "Publish only: the ID of an earlier Dataset run whose scan artifacts are still kept (no scanning). Use with its date."
+        type: string
+        default: ""
+      date:
+        description: "Scan date YYYY-MM-DD (only with from_run; the date of that earlier run)"
+        type: string
+        default: ""
 
 concurrency:
   group: dataset
@@ -58,6 +66,8 @@ jobs:
       list_id: ${{ steps.freeze.outputs.list_id }}
     steps:
       - id: pick
+        env:
+          DATE_IN: ${{ inputs.date }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os, datetime
@@ -65,7 +75,7 @@ jobs:
           if not 1 <= n <= 20:
               raise SystemExit("shards must be from 1 to 20")
           print("matrix=" + json.dumps({"include": [{"shard": i, "count": n, "last": i == n - 1} for i in range(n)]}))
-          print("date=" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"))
+          print("date=" + (os.environ.get("DATE_IN") or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")))
           PY
       - id: freeze
         env:
@@ -98,6 +108,7 @@ jobs:
 
   scan:
     needs: plan
+    if: ${{ inputs.from_run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 355
     strategy:
@@ -138,7 +149,7 @@ jobs:
 
   publish:
     needs: [plan, scan]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.scan.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.scan.result != 'skipped' || inputs.from_run != '') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -153,12 +164,14 @@ jobs:
           pattern: scan-*
           path: scans
           merge-multiple: true
+          run-id: ${{ inputs.from_run || github.run_id }}
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
           name: domains
       - name: Build the table
         run: |
-          node --import tsx src/scanner/build-dataset.ts --in scans --out dist --date "${{ needs.plan.outputs.date }}" \
+          node --import tsx src/scanner/build-dataset.ts --in scans/data --out dist --date "${{ needs.plan.outputs.date }}" \
             --list-id "${{ needs.plan.outputs.list_id }}" --domains domains.csv
           cp domains.csv dist/domains.csv
           cat "dist/scan_date=${{ needs.plan.outputs.date }}/MANIFEST.json"
