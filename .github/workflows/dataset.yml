@@ -175,6 +175,11 @@ jobs:
             --list-id "${{ needs.plan.outputs.list_id }}" --domains domains.csv
           cp domains.csv dist/domains.csv
           cat "dist/scan_date=${{ needs.plan.outputs.date }}/MANIFEST.json"
+      - name: Headline numbers
+        run: |
+          node --import tsx src/scanner/analyze.ts --csv "dist/scan_date=${{ needs.plan.outputs.date }}/summary.csv" | tee headline.md >> "$GITHUB_STEP_SUMMARY"
+          cat headline.md
+          cp headline.md dist/HEADLINE_NUMBERS.md
       - name: Parquet (optional)
         continue-on-error: true
         run: |
