@@ -200,7 +200,9 @@ export function parseArgs(argv: string[]): { in: string; out: string; date: stri
 }
 
 export function readFrozen(path: string): string[] {
-  return readFileSync(path, "utf8").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map((l) => (l.includes(",") ? l.split(",")[1].trim() : l).toLowerCase());
+  // Same normalisation as the scanner's list parser: lower case, no leading "www." (Tranco lists some hosts with it).
+  const names = readFileSync(path, "utf8").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map((l) => (l.includes(",") ? l.split(",")[1].trim() : l).toLowerCase().replace(/^www\./, ""));
+  return [...new Set(names)];
 }
 
 export function main(argv: string[]): number {
