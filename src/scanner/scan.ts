@@ -282,7 +282,28 @@ export async function runScan(all: DomainEntry[], o: ScanOptions, scan: Scan = o
   return results;
 }
 
+/** An assertion thrown from undici's HTTP parser when a server answers with a broken message. It is raised from a socket event, so no try/catch sees it, and it used to end the whole process. */
+export function isUndiciAssertion(e: unknown): boolean {
+  const x = e as { code?: string; stack?: string } | null;
+  return !!x && x.code === "ERR_ASSERTION" && /undici/i.test(String(x.stack ?? ""));
+}
+
+/** Keeps the scan alive on that assertion (the domain that caused it ends at its own time budget). Any other uncaught error still stops the process. */
+export function installCrashGuard(log: (s: string) => void = console.error): void {
+  let n = 0;
+  process.on("uncaughtException", (e: unknown) => {
+    if (isUndiciAssertion(e)) {
+      n++;
+      if (n <= 20 || n % 100 === 0) log(`ignored an HTTP parser assertion caused by a misbehaving server (${n} so far)`);
+      return;
+    }
+    console.error(e);
+    process.exit(1);
+  });
+}
+
 async function cli(): Promise<number> {
+  installCrashGuard();
   const o = parseScanArgs(process.argv.slice(2));
   if ("error" in o) { console.error(o.error); return 2; }
   const { domains, errors } = parseDomainList(readFileSync(o.list, "utf8"));
