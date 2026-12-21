@@ -96,6 +96,8 @@ test("the dataset card has the license, the status counts and the limits, and no
   assert.match(c, /not the whole web/);
   assert.match(c, /Empty means not measured, never zero/);
   assert.doesNotMatch(c, /\b(beta|team|solo|founder)\b/i);
+  // The Hub viewer is pinned to the Parquet table, so the CSV copies of the same rows are not counted again.
+  assert.match(c, /configs:\n- config_name: default\n  data_files:\n  - split: train\n    path: "scan_date=\*\/summary\.parquet"\n---/);
 });
 
 test("the frozen list is read the way the scanner reads it: no www., no duplicates", () => {
