@@ -75,7 +75,13 @@ Tests that cannot be verified from outside are left out of the score and shown a
 
 ## Run it
 
-Needs Node.js 20 or newer. It is not published on npm; run it from this repository:
+Needs Node.js 20 or newer. Run it straight from npm:
+
+```bash
+npx zyntlox-audit https://example.com
+```
+
+Or build it from this repository:
 
 ```bash
 git clone https://github.com/zyntlox/zyntlox-audit.git
