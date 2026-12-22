@@ -250,9 +250,15 @@ jobs:
           FILES="$D/summary.csv.gz $D/MANIFEST.json dist/DATA_DICTIONARY.md"
           [ -f "$D/summary.parquet" ] && FILES="$FILES $D/summary.parquet"
           [ -f "$D/missing_domains.txt" ] && FILES="$FILES $D/missing_domains.txt"
-          gh release create "dataset-${{ needs.plan.outputs.date }}" $FILES --repo "$GITHUB_REPOSITORY" \
-            --title "Dataset ${{ needs.plan.outputs.date }}" \
-            --notes "Scan of ${{ needs.plan.outputs.date }}. Tranco list ${{ needs.plan.outputs.list_id }}. Columns: DATA_DICTIONARY.md. Counts and checksums: MANIFEST.json."
+          TAG="dataset-${{ needs.plan.outputs.date }}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Publishing the same scan again (for example to refresh the Hugging Face card): replace the files, keep the release.
+            gh release upload "$TAG" $FILES --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" $FILES --repo "$GITHUB_REPOSITORY" \
+              --title "Dataset ${{ needs.plan.outputs.date }}" \
+              --notes "Scan of ${{ needs.plan.outputs.date }}. Tranco list ${{ needs.plan.outputs.list_id }}. Columns: DATA_DICTIONARY.md. Counts and checksums: MANIFEST.json."
+          fi
       - name: Upload to Hugging Face
         if: ${{ inputs.publish != false && vars.HF_DATASET != '' }}
         env:
