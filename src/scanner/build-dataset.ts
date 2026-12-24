@@ -166,10 +166,10 @@ export function datasetCard(m: { scan_date: string; tranco_list_id: string; rows
     "",
     "# AI crawler readiness of about 200,000 websites",
     "",
-    `One row per domain and scan date. This release: scan of ${m.scan_date}, ${m.rows.toLocaleString("en-US")} domains. The same domain list is scanned again every month, so rows of different dates can be compared.`,
+    `One row per domain and scan date. Latest snapshot: scan of ${m.scan_date}, ${m.rows.toLocaleString("en-US")} domains. The same domain list is scanned again every month, so rows of different dates can be compared; earlier snapshots stay in their own \`scan_date=\` folders.`,
     "",
     "## What is in it",
-    `The domains are every 5th rank of Tranco list ${m.tranco_list_id} (top 1,000,000). The list is fixed once and reused, so changes between months come from the sites, not from a changing list. The table is \`scan_date=<date>/summary.parquet\`; the same rows are also there as CSV and gzipped CSV. Columns are described in DATA_DICTIONARY.md; counts and checksums are in MANIFEST.json.`,
+    `The domains are every 5th rank of Tranco list ${m.tranco_list_id} (top 1,000,000). The list is fixed once and reused, so changes between months come from the sites, not from a changing list. The table is \`scan_date=<date>/summary.parquet\`; the same rows are also there as CSV and gzipped CSV. Columns are described in DATA_DICTIONARY.md; counts and checksums are in MANIFEST.json. The viewer shows all snapshots together: filter on the \`scan_date\` column to pick one.`,
     "",
     "## How it was measured",
     `Our open scanner (https://github.com/zyntlox/zyntlox-audit) read robots.txt first and obeyed it for the user agent \`ZyntloxAudit\`; it fetched public pages only, 3 pages per domain (10 for the top 10,000 ranks). Scores come from the Zyntlox GEO Index (ZGI ${m.zgi_versions.join(", ")}), a fixed set of documented tests: no language model is involved, so the same page gives the same score. The scan ran on: ${m.scanners.join(", ")}.`,
@@ -192,7 +192,7 @@ export function datasetCard(m: { scan_date: string; tranco_list_id: string; rows
     "- The scores describe how ready a site is for AI crawlers by the ZGI tests. They are not a ranking of how often a site is cited by AI answers.",
     "",
     "## License and citation",
-    "The data is released under CC BY 4.0. Please cite as: Zyntlox, *AI crawler readiness of about 200,000 websites* (scan of " + m.scan_date + "), https://zyntlox.com.",
+    "The data is released under CC BY 4.0. Please cite as: Zyntlox, *AI crawler readiness of about 200,000 websites*, monthly snapshots (the `scan_date` column gives the day of each), https://zyntlox.com.",
     "",
   ].join("\n");
 }

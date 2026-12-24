@@ -98,6 +98,10 @@ test("the dataset card has the license, the status counts and the limits, and no
   assert.doesNotMatch(c, /\b(beta|team|solo|founder)\b/i);
   assert.match(c, /npx zyntlox-audit https:\/\/example\.com/);
   assert.match(c, /The scan ran on: github\./);
+  assert.match(c, /Latest snapshot: scan of 2026-12-07, 200,000 domains/);
+  assert.match(c, /filter on the `scan_date` column/);
+  assert.match(c, /monthly snapshots/);
+  assert.doesNotMatch(c, /cite as: .*scan of 2026/);
   // The Hub viewer is pinned to the Parquet table, so the CSV copies of the same rows are not counted again.
   assert.match(c, /configs:\n- config_name: default\n  data_files:\n  - split: train\n    path: "scan_date=\*\/summary\.parquet"\n---/);
 });
