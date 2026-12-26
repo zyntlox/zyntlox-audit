@@ -101,6 +101,14 @@ test("the dataset card has the license, the status counts and the limits, and no
   assert.match(c, /Latest snapshot: scan of 2026-12-07, 200,000 domains/);
   assert.match(c, /filter on the `scan_date` column/);
   assert.match(c, /monthly snapshots/);
+  assert.match(c, /## Columns\n[^\n]*\n\n\| Column \| Type \| Meaning \|/);
+  assert.match(c, /\| `bots_blocked_by_robots` \| string \|/);
+  assert.match(c, /ai-crawlers-200k-domains/);
+  assert.doesNotMatch(c, /## Example row/);
+  const withSample = datasetCard({ scan_date: "2026-12-07", tranco_list_id: "Y82ZG", rows: 2, status_counts: { ok: 2 }, zgi_versions: ["3.7"], scanners: ["github"], sample: { domain: "example.com", rank: "7", status: "ok", score: "64", entity_graph: "", scan_date: "2026-12-07" } });
+  assert.match(withSample, /## Example row/);
+  assert.match(withSample, /\| `domain` \| example\.com \|/);
+  assert.match(withSample, /\| `entity_graph` \| \(empty\) \|/);
   assert.doesNotMatch(c, /cite as: .*scan of 2026/);
   // The Hub viewer is pinned to the Parquet table, so the CSV copies of the same rows are not counted again.
   assert.match(c, /configs:\n- config_name: default\n  data_files:\n  - split: train\n    path: "scan_date=\*\/summary\.parquet"\n---/);

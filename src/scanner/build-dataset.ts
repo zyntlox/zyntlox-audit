@@ -141,8 +141,18 @@ export function dataDictionary(): string {
   ].join("\n");
 }
 
+/** The columns as a Markdown table (the same rows as the data dictionary). */
+function columnsTable(): string[] {
+  return ["| Column | Type | Meaning |", "|---|---|---|", ...COLUMNS.map((c) => `| \`${c.name}\` | ${c.type} | ${c.meaning.replace(/\|/g, "\\|")} |`)];
+}
+
+/** One real row, shown column by column. Empty cells are written as "(empty)" because empty means not measured, never zero. */
+function sampleTable(row: Record<string, string>): string[] {
+  return ["| Column | Value |", "|---|---|", ...COLUMNS.map((c) => `| \`${c.name}\` | ${(row[c.name] ?? "") === "" ? "(empty)" : String(row[c.name]).replace(/\|/g, "\\|")} |`)];
+}
+
 /** The dataset card (README) for Hugging Face and the release. Wording and license are the owner's to approve. */
-export function datasetCard(m: { scan_date: string; tranco_list_id: string; rows: number; status_counts: Record<string, number>; zgi_versions: string[]; scanners: string[] }): string {
+export function datasetCard(m: { scan_date: string; tranco_list_id: string; rows: number; status_counts: Record<string, number>; zgi_versions: string[]; scanners: string[]; sample?: Record<string, string> }): string {
   const n = (k: string) => (m.status_counts[k] ?? 0).toLocaleString("en-US");
   return [
     "---",
@@ -174,6 +184,9 @@ export function datasetCard(m: { scan_date: string; tranco_list_id: string; rows
     "## How it was measured",
     `Our open scanner (https://github.com/zyntlox/zyntlox-audit) read robots.txt first and obeyed it for the user agent \`ZyntloxAudit\`; it fetched public pages only, 3 pages per domain (10 for the top 10,000 ranks). Scores come from the Zyntlox GEO Index (ZGI ${m.zgi_versions.join(", ")}), a fixed set of documented tests: no language model is involved, so the same page gives the same score. The scan ran on: ${m.scanners.join(", ")}.`,
     "",
+    "## More",
+    "The report with the method and its limits: https://zyntlox.com/research/ai-crawlers-200k-domains . Scanner and releases: https://github.com/zyntlox/zyntlox-audit .",
+    "",
     "## Audit your own site",
     "The same tests are available as a free command-line tool (Node.js 20 or newer, no account): `npx zyntlox-audit https://example.com`. It is on npm as [zyntlox-audit](https://www.npmjs.com/package/zyntlox-audit); the source is at https://github.com/zyntlox/zyntlox-audit.",
     "",
@@ -184,6 +197,12 @@ export function datasetCard(m: { scan_date: string; tranco_list_id: string; rows
     `- unreachable (${n("unreachable")}): the start page was refused or could not be fetched.`,
     `- error (${n("error")}): the scanner failed on this domain.`,
     "",
+    "## Columns",
+    "One row per domain and scan date. The same text is in DATA_DICTIONARY.md.",
+    "",
+    ...columnsTable(),
+    "",
+    ...(m.sample ? ["## Example row", `A real row of the scan of ${m.scan_date}: the best ranked domain that was audited. A cell that is empty in the file is shown as (empty); the column text above says what empty means for that column.`, "", ...sampleTable(m.sample), ""] : []),
     "## Read this before using it",
     "- It is a sample of the Tranco top 1,000,000, not the whole web.",
     "- A row without a score is not a missing value: the site refused, did not answer, or no longer exists. Empty means not measured, never zero.",
@@ -228,7 +247,8 @@ export function main(argv: string[]): number {
   writeFileSync(join(dir, "summary.csv.gz"), gz);
   writeFileSync(join(dir, "MANIFEST.json"), JSON.stringify({ ...built.manifest, source_files: files, source_rows: rawRows, sha256: { "summary.csv": sha256(built.csv), "summary.csv.gz": sha256(gz) } }, null, 2) + "\n");
   writeFileSync(join(resolve(a.out), "DATA_DICTIONARY.md"), dataDictionary());
-  writeFileSync(join(resolve(a.out), "README.md"), datasetCard(built.manifest as never));
+  const sample = [...rows].filter((r) => r.status === "ok").sort((x, y) => (Number(x.rank) || Infinity) - (Number(y.rank) || Infinity) || x.domain.localeCompare(y.domain))[0];
+  writeFileSync(join(resolve(a.out), "README.md"), datasetCard({ ...(built.manifest as never as Parameters<typeof datasetCard>[0]), ...(sample ? { sample } : {}) }));
   if (built.missing.length) writeFileSync(join(dir, "missing_domains.txt"), built.missing.join("\n") + "\n");
   console.log(`${rows.length} domain(s) from ${files} file(s); ${built.missing.length} of the frozen list missing. ${JSON.stringify(built.manifest.status_counts)}`);
   return 0;
