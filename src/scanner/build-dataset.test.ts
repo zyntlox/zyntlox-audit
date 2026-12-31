@@ -101,6 +101,8 @@ test("the dataset card has the license, the status counts and the limits, and no
   assert.match(c, /Latest snapshot: scan of 2026-12-07, 200,000 domains/);
   assert.match(c, /filter on the `scan_date` column/);
   assert.match(c, /monthly snapshots/);
+  assert.match(c, /## Load the data\n[^\n]*\n\n```python\nfrom datasets import load_dataset\n/);
+  assert.match(c, /pd\.read_parquet\("hf:\/\/datasets\/zyntlox\/ai-crawler-readiness\/scan_date=2026-12-07\/summary\.parquet"\)/);
   assert.match(c, /## Columns\n[^\n]*\n\n\| Column \| Type \| Meaning \|/);
   assert.match(c, /\| `bots_blocked_by_robots` \| string \|/);
   assert.match(c, /ai-crawlers-200k-domains/);
